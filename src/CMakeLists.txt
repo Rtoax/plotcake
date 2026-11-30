@@ -9,19 +9,25 @@ set(CONFIG_JSON_C ON CACHE BOOL "Build with json-c")
 
 set(SRC
   axis.c
+  color.c
   dialog.c
+  draw.c
   file.c
   id-handler.c
   keyboard.c
+  legend.c
   lgroup.c
   line.c
   loadavg.c
-  ltypes.c
+  log.c
   plot.c
   plotcake.c
   ram.c
+  scatter.c
   stdin.c
+  stdin-scatter.c
   utils.c
+  value.c
 )
 
 find_package(PkgConfig REQUIRED)

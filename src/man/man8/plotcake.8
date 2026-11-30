@@ -26,10 +26,14 @@ ncurses, json-c
 .SH ARGUMENTS
 .SS
 \fB\-\-axis-curve-type\fR [TYPE]
-Plotting line types for coordinate axes, the supported types will be listed or use --ltypes show all types supported.
+Plotting draw types for coordinate axes, the supported types will be listed or use --draws show all types supported.
 
 .SS
-\fB\-C\fR, \fB\-\-lcolor\fR [COLOR]
+\fB\-\-black-background\fR
+The drawing uses a black background instead of a transparent one.
+
+.SS
+\fB\-C\fR, \fB\-\-color\fR [COLOR]
 Specify line colors, if an invalid value is entered, the supported line colors will be listed, can match color prefixes, such as 'r' matching 'red' (may be listed multiple times).
 
 .SS
@@ -54,12 +58,12 @@ Specify input file, the format must conform to the plotcake file format. You can
 Specify interval time, the default unit is nanoseconds, but units such as 'min', 's', 'ms', 'us', and 'ns' can also be used. If data comes from stdin, this interval will limit the ploting rate.
 
 .SS
-\fB\-l\fR, \fB\-\-llabel\fR [LABEL]
-Specify line label (may be listed multiple times)
+\fB\-l\fR, \fB\-\-legend\fR [LABEL]
+Specify legend (may be listed multiple times)
 
 .SS
-\fB\-\-lcolors\fR
-Show line colors for --lcolor.
+\fB\-\-colors\fR
+Show line colors for --color.
 
 .SS
 \fB\-\-logarithmic\fR
@@ -70,12 +74,12 @@ Use natural logarithmic (shortcut 't': change numerical scaling type for paint)
 Use base-10 logarithmic, the curve shape is exactly the same as --logarithmic, only the values of the tick labels on the axes are different (shortcut 't': change numerical scaling type for paint).
 
 .SS
-\fB\-\-ltypes\fR
-Show line types for --ltype.
+\fB\-\-draws\fR
+Show draw types for --draw.
 
 .SS
-\fB\-L\fR, \fB\-\-ltype\fR [TYPE]
-Specify line types, if an invalid value is entered, the supported line types will be listed or use --ltypes show all types supported (may be listed multiple times).
+\fB\-D\fR, \fB\-\-draw\fR [TYPE]
+Specify draw types, if an invalid value is entered, the supported draw types will be listed or use --draws show all types supported (may be listed multiple times).
 
 .SS
 \fB\-M\fR, \fB\-\-ram\fR
@@ -171,6 +175,150 @@ $ tmux detach-client -s plotcake # Anther terminal
 .EE
 .\" SRC END
 
+.SH STDIN DATA FORMAT
+
+The delimiter is a semicolon (';') or a newline character ('\\n'); the basic format for a scatter plot is '(x,y)'.
+
+.TS
+allbox;
+lb lb lb lb
+l l l l.
+Type	Format	Parsing	Example
+T{
+.na
+.nh
+.BR "3 Lines"
+T}	T{
+.na
+.nh
+.BR "1 2 3 \en 1 2 3 \en 1 2 3"
+T}	T{
+.na
+.nh
+.RB "1st line: " "1 2 3"
+.br
+.na
+.nh
+.RB "2nd line: " "1 2 3"
+.br
+.na
+.nh
+.RB "3rd line: " "1 2 3"
+T}	T{
+.na
+.nh
+.BR "echo -e '1 2 3 \en 1 2 3 \en 1 2 3' | plotcake"
+T}
+T{
+.na
+.nh
+.BR "3 Lines"
+T}	T{
+.na
+.nh
+.BR "1 2 3 ; 1 2 3 \en 1 2 3"
+T}	T{
+.na
+.nh
+.RB "1st line: " "1 2 3"
+.br
+.na
+.nh
+.RB "2nd line: " "1 2 3"
+.br
+.na
+.nh
+.RB "3nd line: " "1 2 3"
+T}	T{
+.na
+.nh
+.BR "echo -e '1 2 3 ; 1 2 3 \en 1 2 3' | plotcake"
+T}
+T{
+.na
+.nh
+.BR "3 Lines"
+T}	T{
+.na
+.nh
+.BR "1 2 3 ; 1 2 3 ; 1 2 3"
+T}	T{
+.na
+.nh
+.RB "1st line: " "1 2 3"
+.br
+.na
+.nh
+.RB "2nd line: " "1 2 3"
+.br
+.na
+.nh
+.RB "3nd line: " "1 2 3"
+T}	T{
+.na
+.nh
+.BR "echo -e '1 2 3 ; 1 2 3 ; 1 2 3' | plotcake"
+T}
+T{
+.na
+.nh
+.BR "1 Scatter Line"
+T}	T{
+.na
+.nh
+.BR "(1,1) \en (2,2) \en (3,3)"
+T}	T{
+.na
+.nh
+.RB "1st point: " "(1,1)"
+.br
+.na
+.nh
+.RB "2nd point: " "(2,2)"
+.br
+.na
+.nh
+.RB "3rd point: " "(3,3)"
+T}	T{
+.na
+.nh
+.BR "echo -e '(1,1) \en (2,2) \en (3,3)' | plotcake"
+T}
+T{
+.na
+.nh
+.BR "3 Scatter Line"
+T}	T{
+.na
+.nh
+.BR "(1,1)(2,2)(3,3) \en (2,2)(3,3)(4,4) \en (3,3)(4,4)(5,5)"
+T}	T{
+.na
+.nh
+.RB "1st scatter point1: " "(1,1)"
+.br
+.RB "1st scatter point2: " "(2,2)"
+.br
+.RB "1st scatter point3: " "(3,3)"
+.br
+.RB "2st scatter point1: " "(2,2)"
+.br
+.RB "2st scatter point2: " "(3,3)"
+.br
+.RB "2st scatter point3: " "(4,4)"
+.br
+.RB "3st scatter point1: " "(3,3)"
+.br
+.RB "3st scatter point2: " "(4,4)"
+.br
+.RB "3st scatter point3: " "(5,5)"
+.br
+T}	T{
+.na
+.nh
+.BR "echo -e '(1,1)(2,2)(3,3) \en (2,2)(3,3)(4,4) \en (3,3)(4,4)(5,5)' | plotcake"
+T}
+.TE
 
 .SH OS
 Linux

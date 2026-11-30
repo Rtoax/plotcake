@@ -13,23 +13,45 @@ if [[ ! -e ${PLOTCAKE} ]]; then
 	exit 1
 fi
 
-readonly LINE_TYPES=( $(${PLOTCAKE} --ltypes 2>/dev/null || true) )
-readonly LINE_TYPES_ARGS=( $(for t in ${LINE_TYPES[@]}; do echo "-L ${t}"; done) )
-readonly LINE_TYPES_CONST=( unicode-bold unicode-bold-dashed unicode-boldbold
-			    unicode unicode-dashed unicode-area-chart utf8
-			    unicode-heart )
+readonly DRAW_OPS_TYPES=( $(${PLOTCAKE} --draws 2>/dev/null || true) )
+readonly DRAW_OPS_TYPES_ARGS=( $(for t in ${DRAW_OPS_TYPES[@]}; do echo "-D ${t}"; done) )
+readonly DRAW_OPS_TYPES_CONST=(
+	unicode-bold-line
+	unicode-bold-dashed
+	unicode-boldbold-line
+	unicode-thin-line
+	unicode-thin-dashed
+	unicode-area-chart
+	unicode-heart-dot
+	unicode-star-dot
+	unicode-small-square-dot
+	unicode-white-small-square-dot
+	unicode-square-dot
+	unicode-white-square-dot
+	utf8-line
+	utf8-dot
+	empty
+)
 
-readonly LINE_COLORS=( $(${PLOTCAKE} --lcolors 2>/dev/null || true) )
+readonly LINE_COLORS=( $(${PLOTCAKE} --colors 2>/dev/null || true) )
 readonly LINE_COLORS_ARGS=( $(for t in ${LINE_COLORS[@]}; do echo "-C ${t}"; done) )
 readonly LINE_COLORS_CONST=( green red cyan white magenta blue yellow )
 readonly SUPPORT_JSON="$(${PLOTCAKE} --help | grep -wo json)"
 
 plotcake_reset()
 {
+	#if which reset 2>&1 >/dev/null; then
+	#	reset || :
+	#fi
+	if which resize 2>&1 >/dev/null; then
+		resize 2>&1 >/dev/null || :
+	fi
+}
+
+__plotcake_reset()
+{
 	local err=$?
-	resize 2>&1 >/dev/null || true
-	# reset 2>&1 >/dev/null || true
-	echo >&2 "Bye!"
+	plotcake_reset
 	exit ${err}
 }
-trap plotcake_reset EXIT
+trap __plotcake_reset EXIT

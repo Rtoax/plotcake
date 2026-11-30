@@ -14,25 +14,27 @@ static int ram_create_lines(struct lgroup *lg, void *arg)
 
 	sysinfo(&si);
 
-	n = new_line(lg, "total", nextlcolor(C_RED)) ? n + 1 : -EEXIST;
+	n = new_line(lg, "total", nextdata_color(C_RED)) ? n + 1 : -EEXIST;
 	if (n < 0)
 		goto done;
-	n = new_line(lg, "free", nextlcolor(C_GREEN)) ? n + 1 : -EEXIST;
+	n = new_line(lg, "free", nextdata_color(C_GREEN)) ? n + 1 : -EEXIST;
 	if (n < 0)
 		goto done;
-	n = new_line(lg, "shared", nextlcolor(C_BLUE)) ? n + 1 : -EEXIST;
+	n = new_line(lg, "shared", nextdata_color(C_BLUE)) ? n + 1 : -EEXIST;
 	if (n < 0)
 		goto done;
-	n = new_line(lg, "buff", nextlcolor(C_CYAN)) ? n + 1 : -EEXIST;
+	n = new_line(lg, "buff", nextdata_color(C_CYAN)) ? n + 1 : -EEXIST;
 	if (n < 0)
 		goto done;
 	if (si.totalswap > 0) {
-		n = new_line(lg, "totalswap", nextlcolor(C_YELLOW)) ? n + 1 :
-								      -EEXIST;
+		n = new_line(lg, "totalswap", nextdata_color(C_YELLOW)) ?
+			    n + 1 :
+			    -EEXIST;
 		if (n < 0)
 			goto done;
-		n = new_line(lg, "freeswap", nextlcolor(C_MAGENTA)) ? n + 1 :
-								      -EEXIST;
+		n = new_line(lg, "freeswap", nextdata_color(C_MAGENTA)) ?
+			    n + 1 :
+			    -EEXIST;
 		if (n < 0)
 			goto done;
 	}
@@ -40,7 +42,7 @@ done:
 	return n;
 }
 
-static void ram_update_data(struct lgroup *lg, void *arg)
+static void ram_update_lines(struct lgroup *lg, void *arg)
 {
 	struct sysinfo si;
 	int i = 0;
@@ -58,23 +60,23 @@ static void ram_update_data(struct lgroup *lg, void *arg)
 	for_each_line(lg, line)
 	{
 		/* Bytes to GiB */
-		line_add_value(line, mem[i] * 1.0 / GiB, -1, NULL);
+		line_add_value(line, mem[i] * 1.0 / GiB, NULL);
 		i++;
 	}
 }
 
-static void ram_plot_debug(const struct lgroup *lg, void *arg)
+static void ram_debug_lines(const struct lgroup *lg, void *arg)
 {
 	struct plot *p = lg->plot;
-	__plot_debug_llabel(
+	__paint_debug_ln_label(
 		lg, (p->vertical_plotting ? p->bnd.left : p->bnd.top) + 1,
 		(p->vertical_plotting ? p->bnd.bottom : p->bnd.left) + 1);
 }
 
 static struct lgroup_operations ram_ops = {
 	.create_lines = ram_create_lines,
-	.update_data = ram_update_data,
-	.plot_debug = ram_plot_debug,
+	.update_lines = ram_update_lines,
+	.debug_lines = ram_debug_lines,
 };
 
 struct lgroup lg_ram = {

@@ -6,12 +6,24 @@
 #include <malloc.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/sysinfo.h>
 #include "plot.h"
 #include "stdin.h"
+#include "log.h"
 
-static char *skip(char *buf)
+bool is_scatter_plot(const char *buf)
 {
+	static bool scatter = false;
+	bool b = stdin_buf_is_scatter_format(buf);
+	if (b)
+		scatter = true;
+
+	return scatter || b;
+}
+
+char *stdin_buf_skip_whitespace(const char *buf)
+{
+	if (!buf)
+		return NULL;
 	/**
 	 * Sometimes `isspace` from `glibc` does not return true for spaces or
 	 * tab characters (for example, centos 8 glibc 2.28); therefore, I have
@@ -21,21 +33,52 @@ static char *skip(char *buf)
 	 */
 	while (*buf != '\0' && (isspace(*buf) || *buf == ' ' || *buf == '\t'))
 		buf++;
-	return buf;
+	return (char *)buf;
+}
+
+char *stdin_buf_skip_ws_sep_ws(const char *buf)
+{
+	/**
+	 * It is possible for a buffer to be passed in that contains no data but
+	 * does include a delimiter; we need to skip it entirely.
+	 *
+	 * For examples:
+	 * 1. "    \n    "
+	 * 2. "  ;     "
+	 */
+	buf = stdin_buf_skip_whitespace(buf);
+	if (buf && (*buf == '\n' || *buf == ';')) {
+		buf++;
+	}
+	buf = stdin_buf_skip_whitespace(buf);
+
+	return (char *)buf;
+}
+
+/**
+ * The buffer be splited by '\n' or ';', such as:
+ * 1. "1 2 3\n 1 2 3\n 1 2 3"
+ * 2. "1 2 3;  1 2 3\n 1 2 3"
+ * 3. "1 2 3;  1 2 3;  1 2 3"
+ */
+char *stdin_buf_find_separator(char *start)
+{
+	start = stdin_buf_skip_whitespace(start);
+	return strpbrk(start, "\n;");
 }
 
 static int __add_line(struct lgroup *lg, int i)
 {
 	char name[64] = { 0 };
 	snprintf(name, 64, "line%d", i);
-	enum lcolor_enum color = nextlcolor(i);
+	enum data_color_enum color = nextdata_color(i);
 
-	if (i < get_nr_ltypes())
+	if (i < get_nr_draw_ops()) {
 		return new_line(lg, name, color) ? 0 : -EEXIST;
-	else {
-		int idx = (i - get_nr_ltypes()) / C_MAX;
-		idx %= LINE_TYPE_MAX;
-		return new_line_ops(lg, name, color, ltype_type2ops(idx)) ?
+	} else {
+		int idx = (i - get_nr_draw_ops()) / C_MAX;
+		idx %= DRAW_OPS_MAX;
+		return new_line_ops(lg, name, color, draw_ops_type2ops(idx)) ?
 			       0 :
 			       -EEXIST;
 	}
@@ -56,23 +99,28 @@ static int stdin_create_lines(struct lgroup *lg, void *arg)
 	return n;
 }
 
-static void __stdin_add_data(struct lgroup *lg, struct stdin_arg *a, char *buf)
+static void __add_dataset(struct lgroup *lg, struct stdin_arg *a, char *buf)
 {
 	int i, nval;
 	double *values = malloc(sizeof(double) * a->nline);
 
-	if (*buf == '\0')
+	buf = stdin_buf_skip_ws_sep_ws(buf);
+
+	if (!buf || *buf == '\0') {
 		return;
+	}
+
+	pc_debug("Parse stdin: '%s'\n", buf);
 
 	for (i = 0; i < a->nline && *buf != '\0'; i++) {
-		buf = skip(buf);
+		buf = stdin_buf_skip_whitespace(buf);
 		values[i] = strtod(buf, &buf);
-		buf = skip(buf);
+		buf = stdin_buf_skip_whitespace(buf);
 	}
 
 	/* found more values, we should append new line */
 	while (*buf != '\0') {
-		buf = skip(buf);
+		buf = stdin_buf_skip_whitespace(buf);
 		/**
 		 * Must be a number, of course, be a negative number, or start
 		 * with '.'
@@ -97,58 +145,79 @@ static void __stdin_add_data(struct lgroup *lg, struct stdin_arg *a, char *buf)
 		 * above it.
 		 */
 		if (i < nval) {
-			line_add_value(line, values[i], -1, NULL);
+			line_add_value(line, values[i], NULL);
 		} else {
-			line_add_value(line, line->tail->v, -1, NULL);
+			line_add_value(line, line->tail->y_v.v, NULL);
 		}
 		i++;
 	}
 	free(values);
 }
 
-static void __stdin_update_data(struct lgroup *lg, struct stdin_arg *a)
+static void __stdin_update_lines(struct lgroup *lg, struct stdin_arg *a)
 {
 	char *buf = strdup(a->line_buff);
 
 	if (!buf)
 		return;
 
+	/**
+	 * Due to the original design of the `plotcake` codebase, it has become
+	 * necessary to include a check within the data-update function intended
+	 * for line charts to determine whether a given series is actually a
+	 * scatter plot; FIXME: this may well be the best approach short of a
+	 * full code refactor.
+	 */
+	if (is_scatter_plot(buf)) {
+		stdin_update_scatter(lg, a, buf);
+		goto done;
+	}
+
 	char *s = buf;
 
 	while (s && *s != '\0') {
 		/**
-		 * The buf could be splited by '\n', such as:
-		 * "0.49 0.64 0.68\n0.49 0.64 0.68\n0.49 0.64"
+		 * The buffer be splited by '\n' or ';', such as:
+		 * 1. "1 2 3\n 1 2 3\n 1 2 3"
+		 * 2. "1 2 3;  1 2 3\n 1 2 3"
+		 * 3. "1 2 3;  1 2 3;  1 2 3"
 		 */
-		char *ln_end = strchr(s, '\n');
-		if (ln_end) {
-			*ln_end = '\0';
-			__stdin_add_data(lg, a, s);
+		char *d_end = stdin_buf_find_separator(s);
+		if (d_end) {
 			/**
-			 * "0.49 0.64 0.68\n0.49 0.64 0.68\n0.49 0.64"
-			 *                  ^
-			 *                  s = ln_end + 1
+			 * "1 2 3\0 1 2 3\n 1 2 3"
+			 *  ^
+			 *  s
 			 */
-			s = ln_end + 1;
+			*d_end = '\0';
+			__add_dataset(lg, a, s);
+			/**
+			 * "1 2 3\0 1 2 3\n 1 2 3"
+			 *          ^
+			 *          s = d_end + 1
+			 */
+			s = d_end + 1;
 		} else {
 			/**
-			 * "0.49 0.64 0.68\n0.49 0.64 0.68\n0.49 0.64"
-			 *                                  ^
-			 *                                  s
+			 * "1 2 3\0 1 2 3\0 1 2 3"
+			 *                  ^
+			 *                  s
 			 */
-			__stdin_add_data(lg, a, s);
+			__add_dataset(lg, a, s);
 			s = NULL;
 		}
 	}
+
+done:
 	free(buf);
 }
 
-static void stdin_update_data(struct lgroup *lg, void *arg)
+static void stdin_update_lines(struct lgroup *lg, void *arg)
 {
-	__stdin_update_data(lg, arg);
+	__stdin_update_lines(lg, arg);
 }
 
-static void stdin_plot_debug(const struct lgroup *lg, void *arg)
+void stdin_debug_lines(const struct lgroup *lg, void *arg)
 {
 	struct stdin_arg *a = arg;
 	struct plot *p = lg->plot;
@@ -159,11 +228,11 @@ static void stdin_plot_debug(const struct lgroup *lg, void *arg)
 	/**
 	 * Each stdin string ends with a newline character, but this affects
 	 * the output of other content when printing debug information.
-	 * Therefore, the newline character is replaced with a ';'.
+	 * Therefore, the newline character is replaced with a '\'.
 	 */
 	while (s && *s) {
 		if (*s == '\n')
-			*s = ';';
+			*s = '#';
 		s++;
 	}
 
@@ -175,20 +244,33 @@ static void stdin_plot_debug(const struct lgroup *lg, void *arg)
 		x = p->bnd.left + 1;
 	}
 
-	mvprintw(y, x, "lgroup cnt %d, arg nline %d", lg->count, a->nline);
+	if (p->plot_type == PLOT_TYPE_LINE) {
+		mvprintw(y, x, "lgroup cnt %d, arg nline %d", lg->count,
+			 a->nline);
+	} else if (p->plot_type == PLOT_TYPE_SCATTER) {
+		mvprintw(y, x, "scatter cnt %d", p->__scatter.sccount);
+	}
 	mvprintw(y + 1, x, "stdin: '%s'", buf);
 
-	__plot_debug_llabel(
-		lg, (p->vertical_plotting ? p->bnd.left : p->bnd.top) + 4,
-		(p->vertical_plotting ? p->bnd.bottom : p->bnd.left) + 1);
+	if (is_scatter_plot(buf)) {
+		stdin_debug_scatter(lg, a, buf);
+		goto done;
+	} else {
+		__paint_debug_ln_label(
+			lg,
+			(p->vertical_plotting ? p->bnd.left : p->bnd.top) + 4,
+			(p->vertical_plotting ? p->bnd.bottom : p->bnd.left) +
+				1);
+	}
 
+done:
 	free(buf);
 }
 
 static struct lgroup_operations stdin_ops = {
 	.create_lines = stdin_create_lines,
-	.update_data = stdin_update_data,
-	.plot_debug = stdin_plot_debug,
+	.update_lines = stdin_update_lines,
+	.debug_lines = stdin_debug_lines,
 };
 
 struct lgroup lg_stdin = {

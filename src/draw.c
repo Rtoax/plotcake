@@ -1,0 +1,561 @@
+// SPDX-License-Identifier: (LGPL-2.1 OR BSD-2-Clause)
+/* Copyright (C) 2026 Rong Tao. All rights reserved. */
+#include <errno.h>
+#include <malloc.h>
+#include <string.h>
+#include "config.h"
+#include "plot.h"
+#include "line.h"
+
+#define WCH(utf16)                                           \
+	({                                                   \
+		cchar_t ___wch;                              \
+		setcchar(&___wch, utf16, A_NORMAL, 0, NULL); \
+		___wch;                                      \
+	})
+
+#define DRAW_DOT_TMPL_UNICODE(Name, Handle, utf8, utf16)                        \
+	static void unicode_##Handle##_dot(const struct plot *p, WINDOW *win,   \
+					   int y, int x)                        \
+	{                                                                       \
+		mvwprintw(win, y, x, utf8);                                     \
+	}                                                                       \
+                                                                                \
+	static void unicode_##Handle##_dot_vertical(                            \
+		const struct plot *p, WINDOW *win, int y, int x, int n)         \
+	{                                                                       \
+		cchar_t wch_vline = WCH(utf16);                                 \
+		mvwvline_set(win, y, x, &wch_vline, n);                         \
+	}                                                                       \
+                                                                                \
+	static void unicode_##Handle##_dot_horizon(                             \
+		const struct plot *p, WINDOW *win, int y, int x, int n)         \
+	{                                                                       \
+		for (int i = 0; i < n; i++)                                     \
+			mvwprintw(win, y, x + i, utf8);                         \
+	}                                                                       \
+                                                                                \
+	static const struct draw_operations unicode_##Handle##_dot_draw_ops = { \
+		.name = "unicode-" #Name "-dot",                                \
+		.horizon = unicode_##Handle##_dot_horizon,                      \
+		.vertical = unicode_##Handle##_dot_vertical,                    \
+		.ulcorner = unicode_##Handle##_dot,                             \
+		.llcorner = unicode_##Handle##_dot,                             \
+		.urcorner = unicode_##Handle##_dot,                             \
+		.lrcorner = unicode_##Handle##_dot,                             \
+		.uarrow = unicode_##Handle##_dot,                               \
+		.darrow = unicode_##Handle##_dot,                               \
+		.rarrow = unicode_##Handle##_dot,                               \
+		.point = unicode_##Handle##_dot,                                \
+	}
+
+static enum draw_ops_type_enum *draws = NULL;
+static int nr_draws = 0;
+static int idx_draw = -1;
+
+static void nothing(const struct plot *p, WINDOW *win, int y, int x)
+{
+}
+
+static void nothing_v(const struct plot *p, WINDOW *win, int y, int x, int n)
+{
+}
+
+static void nothing_h(const struct plot *p, WINDOW *win, int y, int x, int n)
+{
+}
+
+static void unicode_bold_horizon(const struct plot *p, WINDOW *win, int y,
+				 int x, int n)
+{
+	for (int i = 0; i < n; i++)
+		mvwprintw(win, y, x + i, U2501_A);
+}
+
+static void unicode_bold_uarrow(const struct plot *p, WINDOW *win, int y, int x)
+{
+	mvwprintw(win, y, x, U25B2_A);
+}
+
+static void unicode_bold_darrow(const struct plot *p, WINDOW *win, int y, int x)
+{
+	mvwprintw(win, y, x, U25BC_A);
+}
+
+static void unicode_bold_rarrow(const struct plot *p, WINDOW *win, int y, int x)
+{
+	mvwprintw(win, y, x, U25BA_A);
+}
+
+static void unicode_bold_point(const struct plot *p, WINDOW *win, int y, int x)
+{
+	mvwprintw(win, y, x, U25A0_A);
+}
+
+static void unicode_horizon(const struct plot *p, WINDOW *win, int y, int x,
+			    int n)
+{
+	for (int i = 0; i < n; i++)
+		mvwprintw(win, y, x + i, U2500_A);
+}
+
+static void unicode_bold_horizon_dashed_line(const struct plot *p, WINDOW *win,
+					     int y, int x, int n)
+{
+	for (int i = 0; i < n; i++) {
+		if ((x + i) % 2)
+			mvwprintw(win, y, x + i, U2501_A);
+	}
+}
+
+static void unicode_horizon_dashed_line(const struct plot *p, WINDOW *win,
+					int y, int x, int n)
+{
+	for (int i = 0; i < n; i++) {
+		if ((x + i) % 2)
+			mvwprintw(win, y, x + i, U2500_A);
+	}
+}
+
+static void unicode_uarrow(const struct plot *p, WINDOW *win, int y, int x)
+{
+	mvwprintw(win, y, x, U2191_A);
+}
+
+static void unicode_darrow(const struct plot *p, WINDOW *win, int y, int x)
+{
+	mvwprintw(win, y, x, U2193_A);
+}
+
+static void unicode_rarrow(const struct plot *p, WINDOW *win, int y, int x)
+{
+	mvwprintw(win, y, x, U2192_A);
+}
+
+static void unicode_point(const struct plot *p, WINDOW *win, int y, int x)
+{
+	mvwprintw(win, y, x, U25AA_A);
+}
+
+static void unicode_bold_vertical(const struct plot *p, WINDOW *win, int y,
+				  int x, int n)
+{
+	cchar_t wch_vline = WCH(U2503_AW);
+	mvwvline_set(win, y, x, &wch_vline, n);
+}
+
+static void unicode_vertical(const struct plot *p, WINDOW *win, int y, int x,
+			     int n)
+{
+	cchar_t wch_vline = WCH(U2502_AW);
+	mvwvline_set(win, y, x, &wch_vline, n);
+}
+
+static void unicode_bold_vertical_dashed_line(const struct plot *p, WINDOW *win,
+					      int y, int x, int n)
+{
+	cchar_t wch_vline = WCH(U2503_AW);
+	for (int i = 0; i < n; i += 2)
+		mvwvline_set(win, y + i, x, &wch_vline, 1);
+}
+
+static void unicode_vertical_dashed_line(const struct plot *p, WINDOW *win,
+					 int y, int x, int n)
+{
+	cchar_t wch_vline = WCH(U2502_AW);
+	for (int i = 0; i < n; i += 2)
+		mvwvline_set(win, y + i, x, &wch_vline, 1);
+}
+
+static void unicode_bold_ulcorner(const struct plot *p, WINDOW *win, int y,
+				  int x)
+{
+	mvwprintw(win, y, x, U250F_A);
+}
+
+static void unicode_ulcorner(const struct plot *p, WINDOW *win, int y, int x)
+{
+	mvwprintw(win, y, x, U250C_A);
+}
+
+static void unicode_bold_llcorner(const struct plot *p, WINDOW *win, int y,
+				  int x)
+{
+	mvwprintw(win, y, x, U2517_A);
+}
+
+static void unicode_llcorner(const struct plot *p, WINDOW *win, int y, int x)
+{
+	mvwprintw(win, y, x, U2514_A);
+}
+
+static void unicode_bold_urcorner(const struct plot *p, WINDOW *win, int y,
+				  int x)
+{
+	mvwprintw(win, y, x, U2513_A);
+}
+
+static void unicode_urcorner(const struct plot *p, WINDOW *win, int y, int x)
+{
+	mvwprintw(win, y, x, U2510_A);
+}
+
+static void unicode_bold_lrcorner(const struct plot *p, WINDOW *win, int y,
+				  int x)
+{
+	mvwprintw(win, y, x, U251B_A);
+}
+
+static void unicode_lrcorner(const struct plot *p, WINDOW *win, int y, int x)
+{
+	mvwprintw(win, y, x, U2518_A);
+}
+
+static void unicode_boldbold_horizon(const struct plot *p, WINDOW *win, int y,
+				     int x, int n)
+{
+	for (int i = 0; i < n; i++)
+		mvwprintw(win, y, x + i, U2584_A);
+}
+
+static void unicode_boldbold_vertical(const struct plot *p, WINDOW *win, int y,
+				      int x, int n)
+{
+	cchar_t wch_vline = WCH(U2588_AW);
+	mvwvline_set(win, y, x, &wch_vline, n);
+}
+
+static void unicode_boldbold_corner1(const struct plot *p, WINDOW *win, int y,
+				     int x)
+{
+	mvwprintw(win, y, x, U2584_A);
+}
+
+static void unicode_boldbold_corner2(const struct plot *p, WINDOW *win, int y,
+				     int x)
+{
+	cchar_t wch_vline = WCH(U2588_AW);
+	mvwvline_set(win, y, x, &wch_vline, 1);
+}
+
+static void unicode_area_chart_horizon(const struct plot *p, WINDOW *win, int y,
+				       int x, int n)
+{
+	cchar_t wch_vline = WCH(U2588_AW);
+	int _nx, ny;
+
+	/**
+	 * If it is not the main window, the length should correspond to the
+	 * size of 'win' rather than the size of the plot.
+	 */
+	if (p->win != win) {
+		getmaxyx(win, ny, _nx);
+		ny -= y + 1;
+		(void)_nx;
+	} else
+		ny = p->bnd.top + p->plotheight - y;
+
+	for (int ix = 0; ix < n; ix++)
+		mvwvline_set(win, y, x + ix, &wch_vline, ny);
+}
+
+/**
+ * UTF-8
+ */
+static void __utf8_horizon(const struct plot *p, WINDOW *win, int y, int x,
+			   int n, char *s)
+{
+	for (int i = 0; i < n; i++)
+		mvwprintw(win, y, x + i, s);
+}
+
+static void utf8_horizon(const struct plot *p, WINDOW *win, int y, int x, int n)
+{
+	__utf8_horizon(p, win, y, x, n, "-");
+}
+
+static void utf8_horizon_dot(const struct plot *p, WINDOW *win, int y, int x,
+			     int n)
+{
+	__utf8_horizon(p, win, y, x, n, ".");
+}
+
+static void __utf8_vertical(const struct plot *p, WINDOW *win, int y, int x,
+			    int n, char ch)
+{
+	mvwvline(win, y, x, ch, n);
+}
+
+static void utf8_vertical(const struct plot *p, WINDOW *win, int y, int x,
+			  int n)
+{
+	__utf8_vertical(p, win, y, x, n, '|');
+}
+
+static void utf8_vertical_dot(const struct plot *p, WINDOW *win, int y, int x,
+			      int n)
+{
+	__utf8_vertical(p, win, y, x, n, '.');
+}
+
+static void utf8_cross(const struct plot *p, WINDOW *win, int y, int x)
+{
+	mvwprintw(win, y, x, "+");
+}
+
+static void utf8_uarrow(const struct plot *p, WINDOW *win, int y, int x)
+{
+	mvwprintw(win, y, x, "^");
+}
+
+static void utf8_darrow(const struct plot *p, WINDOW *win, int y, int x)
+{
+	mvwprintw(win, y, x, "`");
+}
+
+static void utf8_rarrow(const struct plot *p, WINDOW *win, int y, int x)
+{
+	mvwprintw(win, y, x, ">");
+}
+
+static void utf8_point(const struct plot *p, WINDOW *win, int y, int x)
+{
+	mvwprintw(win, y, x, ".");
+}
+
+/**
+ * Line operations
+ */
+
+static const struct draw_operations unicode_boldbold_line_draw_ops = {
+	.name = "unicode-boldbold-line",
+	.horizon = unicode_boldbold_horizon,
+	.vertical = unicode_boldbold_vertical,
+	.ulcorner = unicode_boldbold_corner1,
+	.llcorner = unicode_boldbold_corner2,
+	.urcorner = unicode_boldbold_corner1,
+	.lrcorner = unicode_boldbold_corner2,
+	.uarrow = unicode_bold_uarrow,
+	.darrow = unicode_bold_darrow,
+	.rarrow = unicode_bold_rarrow,
+	.point = unicode_bold_point,
+};
+
+static const struct draw_operations unicode_bold_line_draw_ops = {
+	.name = "unicode-bold-line",
+	.horizon = unicode_bold_horizon,
+	.vertical = unicode_bold_vertical,
+	.ulcorner = unicode_bold_ulcorner,
+	.llcorner = unicode_bold_llcorner,
+	.urcorner = unicode_bold_urcorner,
+	.lrcorner = unicode_bold_lrcorner,
+	.uarrow = unicode_bold_uarrow,
+	.darrow = unicode_bold_darrow,
+	.rarrow = unicode_bold_rarrow,
+	.point = unicode_bold_point,
+};
+
+static const struct draw_operations unicode_bold_dashed_draw_ops = {
+	.name = "unicode-bold-dashed",
+	.horizon = unicode_bold_horizon_dashed_line,
+	.vertical = unicode_bold_vertical_dashed_line,
+	.ulcorner = unicode_bold_ulcorner,
+	.llcorner = unicode_bold_llcorner,
+	.urcorner = unicode_bold_urcorner,
+	.lrcorner = unicode_bold_lrcorner,
+	.uarrow = unicode_bold_uarrow,
+	.darrow = unicode_bold_darrow,
+	.rarrow = unicode_bold_rarrow,
+	.point = unicode_bold_point,
+};
+
+static const struct draw_operations unicode_thin_line_draw_ops = {
+	.name = "unicode-thin-line",
+	.horizon = unicode_horizon,
+	.vertical = unicode_vertical,
+	.ulcorner = unicode_ulcorner,
+	.llcorner = unicode_llcorner,
+	.urcorner = unicode_urcorner,
+	.lrcorner = unicode_lrcorner,
+	.uarrow = unicode_uarrow,
+	.darrow = unicode_darrow,
+	.rarrow = unicode_rarrow,
+	.point = unicode_point,
+};
+
+static const struct draw_operations unicode_line_dashed_draw_ops = {
+	.name = "unicode-thin-dashed",
+	.horizon = unicode_horizon_dashed_line,
+	.vertical = unicode_vertical_dashed_line,
+	.ulcorner = unicode_ulcorner,
+	.llcorner = unicode_llcorner,
+	.urcorner = unicode_urcorner,
+	.lrcorner = unicode_lrcorner,
+	.uarrow = unicode_uarrow,
+	.darrow = unicode_darrow,
+	.rarrow = unicode_rarrow,
+	.point = unicode_point,
+};
+
+static const struct draw_operations unicode_area_chart_ops = {
+	.name = "unicode-area-chart",
+	.horizon = unicode_area_chart_horizon,
+	.vertical = nothing_v,
+	.ulcorner = nothing,
+	.llcorner = nothing,
+	.urcorner = nothing,
+	.lrcorner = nothing,
+	.uarrow = nothing,
+	.darrow = nothing,
+	.rarrow = nothing,
+	.point = unicode_point,
+};
+
+static const struct draw_operations utf8_line_draw_ops = {
+	.name = "utf8-line",
+	.horizon = utf8_horizon,
+	.vertical = utf8_vertical,
+	.ulcorner = utf8_cross,
+	.llcorner = utf8_cross,
+	.urcorner = utf8_cross,
+	.lrcorner = utf8_cross,
+	.uarrow = utf8_uarrow,
+	.darrow = utf8_darrow,
+	.rarrow = utf8_rarrow,
+	.point = utf8_point,
+};
+
+static const struct draw_operations utf8_dot_draw_ops = {
+	.name = "utf8-dot",
+	.horizon = utf8_horizon_dot,
+	.vertical = utf8_vertical_dot,
+	.ulcorner = utf8_point,
+	.llcorner = utf8_point,
+	.urcorner = utf8_point,
+	.lrcorner = utf8_point,
+	.uarrow = utf8_point,
+	.darrow = utf8_point,
+	.rarrow = utf8_point,
+	.point = utf8_point,
+};
+
+static const struct draw_operations empty_draw_ops = {
+	.name = "empty",
+	.horizon = nothing_h,
+	.vertical = nothing_v,
+	.ulcorner = nothing,
+	.llcorner = nothing,
+	.urcorner = nothing,
+	.lrcorner = nothing,
+	.uarrow = nothing,
+	.darrow = nothing,
+	.rarrow = nothing,
+	.point = nothing,
+};
+
+// clang-format off
+DRAW_DOT_TMPL_UNICODE(heart, heart, U2665_A, U2665_AW);
+DRAW_DOT_TMPL_UNICODE(star, star, U2605_A, U2605_AW);
+DRAW_DOT_TMPL_UNICODE(small-square, small_square, U25A0_A, U25A0_AW);
+DRAW_DOT_TMPL_UNICODE(white-small-square, white_small_square, U25AB_A,
+		      U25AB_AW);
+DRAW_DOT_TMPL_UNICODE(square, square, U25A0_A, U25A0_AW);
+DRAW_DOT_TMPL_UNICODE(white-square, white_square, U25A1_A, U25A1_AW);
+// clang-format on
+
+static const struct draw_operations *draw_ops[DRAW_OPS_MAX] = {
+	[DRAW_OPS_UNICODE_BOLD_LINE] = &unicode_bold_line_draw_ops,
+	[DRAW_OPS_UNICODE_BOLD_LINE_DASHED] = &unicode_bold_dashed_draw_ops,
+	[DRAW_OPS_UNICODE_BOLDBOLD_LINE] = &unicode_boldbold_line_draw_ops,
+	[DRAW_OPS_UNICODE_THIN_LINE] = &unicode_thin_line_draw_ops,
+	[DRAW_OPS_UNICODE_THIN_LINE_DASHED] = &unicode_line_dashed_draw_ops,
+	[DRAW_OPS_UNICODE_AREA_CHART] = &unicode_area_chart_ops,
+	[DRAW_OPS_UNICODE_HEART_DOT] = &unicode_heart_dot_draw_ops,
+	[DRAW_OPS_UNICODE_STAR_DOT] = &unicode_star_dot_draw_ops,
+	[DRAW_OPS_UNICODE_SMALL_SQUARE_DOT] =
+		&unicode_small_square_dot_draw_ops,
+	[DRAW_OPS_UNICODE_WHITE_SMALL_SQUARE_DOT] =
+		&unicode_white_small_square_dot_draw_ops,
+	[DRAW_OPS_UNICODE_SQUARE_DOT] = &unicode_square_dot_draw_ops,
+	[DRAW_OPS_UNICODE_WHITE_SQUARE_DOT] =
+		&unicode_white_square_dot_draw_ops,
+	[DRAW_OPS_UTF8_LINE] = &utf8_line_draw_ops,
+	[DRAW_OPS_UTF8_DOT] = &utf8_dot_draw_ops,
+	[DRAW_OPS_EMPTY] = &empty_draw_ops,
+};
+
+int draw_ops_print_names(FILE *fp)
+{
+	for (int i = DRAW_OPS_DEFAULT; i < DRAW_OPS_MAX; i++) {
+		fprintf(fp, "\t%s\n", draw_ops[i]->name);
+	}
+	return 0;
+}
+
+bool draw_ops_has_name(const char *name)
+{
+	for (int i = DRAW_OPS_DEFAULT; i < DRAW_OPS_MAX; i++)
+		if (!strcmp(draw_ops[i]->name, name))
+			return true;
+	/**
+	 * print error to stderr, hint to stdout.
+	 */
+	fprintf(stderr, "ERROR: not support line type '%s', please use:\n",
+		name);
+	draw_ops_print_names(stdout);
+	return false;
+}
+
+enum draw_ops_type_enum draw_ops_name2type(const char *name)
+{
+	for (int i = DRAW_OPS_DEFAULT; i < DRAW_OPS_MAX; i++)
+		if (!strcmp(draw_ops[i]->name, name))
+			return i;
+	return DRAW_OPS_DEFAULT;
+}
+
+const struct draw_operations *draw_ops_type2ops(enum draw_ops_type_enum t)
+{
+	if (t < DRAW_OPS_DEFAULT || t >= DRAW_OPS_MAX)
+		t = DRAW_OPS_DEFAULT;
+	return draw_ops[t];
+}
+
+const struct draw_operations *draw_ops_name2ops(const char *name)
+{
+	return draw_ops_type2ops(draw_ops_name2type(name));
+}
+
+const char *draw_ops_type2name(enum draw_ops_type_enum t)
+{
+	return draw_ops_type2ops(t)->name;
+}
+
+int enqueue_draw_ops(enum draw_ops_type_enum t)
+{
+	if (t >= DRAW_OPS_MAX || t < DRAW_OPS_DEFAULT)
+		return -EINVAL;
+
+	nr_draws++;
+	draws = (enum draw_ops_type_enum *)realloc(
+		draws, nr_draws * sizeof(enum draw_ops_type_enum));
+	draws[nr_draws - 1] = t;
+	return 0;
+}
+
+int get_nr_draw_ops(void)
+{
+	return nr_draws;
+}
+
+enum draw_ops_type_enum dequeue_draw_ops(void)
+{
+	if (nr_draws <= 0 || idx_draw >= nr_draws)
+		return DRAW_OPS_DEFAULT;
+	return draws[++idx_draw];
+}
+
+void reset_draw_ops_queue(void)
+{
+	idx_draw = -1;
+}

@@ -61,31 +61,56 @@ static int save_txt(const struct plot *p, const char *filename)
 	fprintf(fp, "# File: %s\n", path);
 	fprintf(fp, "# Version: %s\n", MY_VERSION);
 	fprintf(fp, "#\n");
-	fprintf(fp, "#    nlgroup title xlabel ylabel x-type\n");
-	fprintf(fp, "plot %d \"%s\" \"%s\" \"%s\" %s\n", p->lgcount, p->title,
-		p->label_x, p->label_y, x_axis_type_str(p->x_type));
 
-	for_each_lgroup(p, lg)
-	{
-		fprintf(fp, "#      name idx nline\n");
-		fprintf(fp, "lgroup %s %d %d\n", lg->name, lg->id, lg->count);
+	if (p->plot_type == PLOT_TYPE_LINE) {
+		fprintf(fp, "#    nlgroup title xlabel ylabel x-type\n");
+		fprintf(fp, "plot lines %d \"%s\" \"%s\" \"%s\" %s\n",
+			p->__line.lgcount, p->title, p->label_x, p->label_y,
+			ln_x_type_str(p->__line.x_type));
 
-		for_each_line(lg, ln)
+		for_each_lgroup(&p->__line, lg)
 		{
-			fprintf(fp,
-				"#    lgidx lnidx lname nvals color type\n");
-			fprintf(fp, "line %d %d \"%s\" %ld %s %s\n", lg->id,
-				ln->id, ln->name, ln->count,
-				color_names[ln->color], ln->ops->name);
+			fprintf(fp, "#      name idx nline\n");
+			fprintf(fp, "lgroup \"%s\" %d %d\n", lg->name, lg->id,
+				lg->count);
 
-			fprintf(fp,
-				"#     lgidx lnidx value index timeval{ sec usec }\n");
-
-			for_each_value(ln, v)
+			for_each_line(lg, ln)
 			{
-				fprintf(fp, "value %d %d %lf %ld %ld %ld\n",
-					lg->id, ln->id, v->v, v->x_v.idx,
-					v->x_v.tv.tv_sec, v->x_v.tv.tv_usec);
+				fprintf(fp,
+					"#    lgidx lnidx lname nvals color type\n");
+				fprintf(fp, "line %d %d \"%s\" %ld %s %s\n",
+					lg->id, ln->id, ln->name, ln->count,
+					color_name(ln->color), ln->ops->name);
+
+				fprintf(fp,
+					"#     lgidx lnidx value index timeval{ sec usec }\n");
+
+				for_each_value(ln, v)
+				{
+					fprintf(fp,
+						"value %d %d %lf %ld %ld %ld\n",
+						lg->id, ln->id, v->y_v.v,
+						v->x_v.idx, v->x_v.tv.tv_sec,
+						v->x_v.tv.tv_usec);
+				}
+			}
+		}
+	} else if (p->plot_type == PLOT_TYPE_SCATTER) {
+		fprintf(fp, "#    nscatter title xlabel ylabel\n");
+		fprintf(fp, "plot scatters %d \"%s\" \"%s\" \"%s\"\n",
+			p->__scatter.sccount, p->title, p->label_x, p->label_y);
+
+		fprintf(fp, "#       name idx npoints\n");
+		for_each_scatter(&p->__scatter, sc)
+		{
+			fprintf(fp, "scatter \"%s\" %d %ld\n", sc->name, sc->id,
+				sc->count);
+
+			fprintf(fp, "#     scatter-id (x, y)\n");
+			for_each_point(sc, p)
+			{
+				fprintf(fp, "point %d %lf %lf\n", sc->id,
+					p->x.v, p->y.v);
 			}
 		}
 	}
@@ -112,9 +137,11 @@ static int load_txt(struct plot *p, const char *file)
 		if (linebuf[0] == '#')
 			continue;
 
-		if (!strncmp(linebuf, "plot ", 5)) {
+		if (!strncmp(linebuf, "plot lines ", 11)) {
 			char *start = linebuf, *end;
-			enum x_axis_type x_type;
+			enum ln_x_type x_type;
+
+			p->plot_type = PLOT_TYPE_LINE;
 
 #define Check(s, c)                                                      \
 	if (s == NULL) {                                                 \
@@ -123,6 +150,8 @@ static int load_txt(struct plot *p, const char *file)
 		err = -EINVAL;                                           \
 		break;                                                   \
 	}
+
+			/* plot title */
 			start = strchr(start, '"') + 1;
 			Check(start - 1, '"');
 			end = strchr(start, '"');
@@ -130,6 +159,7 @@ static int load_txt(struct plot *p, const char *file)
 			*end = '\0';
 			set_plot_title(p, start);
 
+			/* plot x label */
 			start = end + 1;
 			start = strchr(start, '"') + 1;
 			Check(start - 1, '"');
@@ -138,6 +168,7 @@ static int load_txt(struct plot *p, const char *file)
 			*end = '\0';
 			set_plot_xlabel(p, start);
 
+			/* plot y label */
 			start = end + 1;
 			start = strchr(start, '"') + 1;
 			Check(start - 1, '"');
@@ -146,12 +177,12 @@ static int load_txt(struct plot *p, const char *file)
 			*end = '\0';
 			set_plot_ylabel(p, start);
 
-			/* x axis type, see x_axis_type_str() */
+			/* x axis type, see ln_x_type_str() */
 			start = end + 1;
 			start = strchr(start, ' ') + 1;
 			end = strchr(start, '\n');
 			*end = '\0';
-			x_type = get_x_axis_type(start);
+			x_type = get_ln_x_type(start);
 			if (x_type < 0) {
 				fprintf(stderr,
 					"ERROR: unknown x axis type '%s' in %s.\n",
@@ -159,21 +190,55 @@ static int load_txt(struct plot *p, const char *file)
 				err = x_type;
 				break;
 			}
-			p->x_type = x_type;
+			p->__line.x_type = x_type;
 
-		} else if (!strncmp(linebuf, "lgroup ", 7)) {
+		} else if (!strncmp(linebuf, "plot scatters ", 14)) {
+			char *start = linebuf, *end;
+
+			p->plot_type = PLOT_TYPE_SCATTER;
+
+			/* plot title */
+			start = strchr(start, '"') + 1;
+			Check(start - 1, '"');
+			end = strchr(start, '"');
+			Check(end, '"');
+			*end = '\0';
+			set_plot_title(p, start);
+
+			/* plot x label */
+			start = end + 1;
+			start = strchr(start, '"') + 1;
+			Check(start - 1, '"');
+			end = strchr(start, '"');
+			Check(end, '"');
+			*end = '\0';
+			set_plot_xlabel(p, start);
+
+			/* plot y label */
+			start = end + 1;
+			start = strchr(start, '"') + 1;
+			Check(start - 1, '"');
+			end = strchr(start, '"');
+			Check(end, '"');
+			*end = '\0';
+			set_plot_ylabel(p, start);
+
+		} else if (p->plot_type == PLOT_TYPE_LINE &&
+			   !strncmp(linebuf, "lgroup ", 7)) {
 			char *start = linebuf, *end;
 
 			start = strchr(start, ' ') + 1;
+			start = strchr(start, '"') + 1;
 			Check(start - 1, ' ');
-			end = strchr(start, ' ');
+			end = strpbrk(start, " \"");
 			Check(end, ' ');
 			*end = '\0';
 
 			err = __create_lgroup(p, start);
 			if (err)
 				break;
-		} else if (!strncmp(linebuf, "line ", 5)) {
+		} else if (p->plot_type == PLOT_TYPE_LINE &&
+			   !strncmp(linebuf, "line ", 5)) {
 			char *start = linebuf, *end;
 			int idx;
 			char *lname, *lcolor, *ltype;
@@ -187,7 +252,7 @@ static int load_txt(struct plot *p, const char *file)
 			*end = '\0';
 
 			idx = atoi(start);
-			lg = plot_lgroup(p, idx);
+			lg = plot_lgroup(&p->__line, idx);
 			if (!lg) {
 				fprintf(stderr, "ERROR: not found lgroup %d.\n",
 					idx);
@@ -223,7 +288,7 @@ static int load_txt(struct plot *p, const char *file)
 			Check(end, ' ');
 			*end = '\0';
 			lcolor = start;
-			if (!lcolor_hasname(lcolor)) {
+			if (!data_color_hasname(lcolor)) {
 				fprintf(stderr, "ERROR: unknown color '%s'.\n",
 					lcolor);
 				err = -EINVAL;
@@ -236,24 +301,25 @@ static int load_txt(struct plot *p, const char *file)
 			Check(end, '\n');
 			*end = '\0';
 			ltype = start;
-			if (!ltype_hasname(ltype)) {
+			if (!draw_ops_has_name(ltype)) {
 				fprintf(stderr,
-					"ERROR: unknown line type '%s'.\n",
+					"ERROR: unknown draw type '%s'.\n",
 					ltype);
 				err = -EINVAL;
 				break;
 			}
 
-			new_line_ops(lg, lname, lcolor_name2num(lcolor),
-				     ltype_name2ops(ltype));
+			new_line_ops(lg, lname, data_color_name2num(lcolor),
+				     draw_ops_name2ops(ltype));
 
-		} else if (!strncmp(linebuf, "value ", 6)) {
+		} else if (p->plot_type == PLOT_TYPE_LINE &&
+			   !strncmp(linebuf, "value ", 6)) {
 			char *start = linebuf, *end;
 			struct lgroup *lg = NULL;
 			struct line *line = NULL;
 			int idx;
 			double v;
-			struct x_axis_value xv;
+			struct ln_x_value xv;
 
 			/* lgroup index */
 			start = strchr(start, ' ') + 1;
@@ -263,7 +329,7 @@ static int load_txt(struct plot *p, const char *file)
 			*end = '\0';
 
 			idx = atoi(start);
-			lg = plot_lgroup(p, idx);
+			lg = plot_lgroup(&p->__line, idx);
 			if (!lg) {
 				fprintf(stderr, "ERROR: not found lgroup %d.\n",
 					idx);
@@ -324,8 +390,15 @@ static int load_txt(struct plot *p, const char *file)
 
 			xv.tv.tv_usec = strtoul(start, NULL, 10);
 
-			line_add_value(line, v, -1, &xv);
+			line_add_value(line, v, &xv);
+		} else if (p->plot_type == PLOT_TYPE_SCATTER) {
+			fprintf(stderr,
+				"not support read scatter from text yet.\n");
+			err = -ENOTSUP;
+			break;
 		} else {
+			fprintf(stderr, "unknown text format: '%s'.\n",
+				linebuf);
 			err = -EINVAL;
 			break;
 		}
@@ -337,6 +410,11 @@ static int load_txt(struct plot *p, const char *file)
 }
 
 #ifdef HAVE_JSON_C
+static int __save_line_to_json(const struct plot *p, json_object *root,
+			       json_object *info, json_object *plot);
+static int __save_scatter_to_json(const struct plot *p, json_object *root,
+				  json_object *info, json_object *plot);
+
 static int save_json(const struct plot *p, const char *filename)
 {
 	char path[256];
@@ -354,22 +432,86 @@ static int save_json(const struct plot *p, const char *filename)
 			       json_object_new_string(MY_VERSION));
 
 	json_object_object_add(root, "plot", plot);
+	json_object_object_add(
+		plot, "type",
+		json_object_new_string(plot_type_name(p->plot_type)));
 
 	json_object_object_add(plot, "title", json_object_new_string(p->title));
 	json_object_object_add(plot, "xlabel",
 			       json_object_new_string(p->label_x));
 	json_object_object_add(plot, "ylabel",
 			       json_object_new_string(p->label_y));
+
+	if (p->plot_type == PLOT_TYPE_LINE) {
+		__save_line_to_json(p, root, info, plot);
+	} else if (p->plot_type == PLOT_TYPE_SCATTER) {
+		__save_scatter_to_json(p, root, info, plot);
+	}
+
+	json_object_to_file_ext(path, root, JSON_C_TO_STRING_PRETTY);
+	json_object_put(root);
+
+	return 0;
+}
+
+static int __save_scatter_to_json(const struct plot *p, json_object *root,
+				  json_object *info, json_object *plot)
+{
+	json_object_object_add(plot, "nscatter",
+			       json_object_new_int(p->__scatter.sccount));
+
+	json_object *scatters = json_object_new_object();
+	json_object_object_add(plot, "scatters", scatters);
+
+	for_each_scatter(&p->__scatter, sc)
+	{
+		char sidx_s[16];
+		snprintf(sidx_s, 16, "%d", sc->id);
+		json_object *scatter = json_object_new_object();
+		json_object_object_add(scatters, sidx_s, scatter);
+
+		json_object *points = json_object_new_object();
+
+		json_object_object_add(scatter, "name",
+				       json_object_new_string(sc->name));
+		json_object_object_add(scatter, "id",
+				       json_object_new_int(sc->id));
+		json_object_object_add(scatter, "count",
+				       json_object_new_int(sc->count));
+		json_object_object_add(scatter, "points", points);
+
+		int vidx = 0;
+		for_each_point(sc, p)
+		{
+			char vs[16];
+			snprintf(vs, 16, "%d", vidx);
+			json_object *value = json_object_new_object();
+			json_object_object_add(points, vs, value);
+
+			json_object_object_add(value, "x",
+					       json_object_new_double(p->x.v));
+			json_object_object_add(value, "y",
+					       json_object_new_double(p->y.v));
+
+			vidx++;
+		}
+	}
+	return 0;
+}
+
+static int __save_line_to_json(const struct plot *p, json_object *root,
+			       json_object *info, json_object *plot)
+{
 	json_object_object_add(plot, "lgcount",
-			       json_object_new_int(p->lgcount));
+			       json_object_new_int(p->__line.lgcount));
 	json_object_object_add(
 		plot, "x-type",
-		json_object_new_string(x_axis_type_str(p->x_type)));
+		json_object_new_string(ln_x_type_str(p->__line.x_type)));
 
 	json_object *lgroups = json_object_new_object();
 	json_object_object_add(plot, "lgroups", lgroups);
 
-	for_each_lgroup(p, lg)
+	for_each_lgroup(&p->__line, lg)
 	{
 		json_object *lines = json_object_new_object();
 
@@ -400,7 +542,7 @@ static int save_json(const struct plot *p, const char *filename)
 					       json_object_new_int(ln->id));
 			json_object_object_add(
 				line, "color",
-				json_object_new_string(color_names[ln->color]));
+				json_object_new_string(color_name(ln->color)));
 			json_object_object_add(
 				line, "type",
 				json_object_new_string(ln->ops->name));
@@ -420,7 +562,7 @@ static int save_json(const struct plot *p, const char *filename)
 
 				json_object_object_add(
 					value, "v",
-					json_object_new_double(v->v));
+					json_object_new_double(v->y_v.v));
 
 				/* timeval stamp */
 				json_object *tv = json_object_new_array();
@@ -454,28 +596,8 @@ static int save_json(const struct plot *p, const char *filename)
 			}
 		}
 	}
-
-	json_object_to_file_ext(path, root, JSON_C_TO_STRING_PRETTY);
-	json_object_put(root);
 	return 0;
 }
-
-static int load_json(struct plot *p, const char *file)
-{
-	int err;
-	char *json;
-
-	json_object *root, *info, *plot, *lgroups, *lines, *values;
-
-	err = alloc_buf_read_file(file, &json);
-	if (err < 0) {
-		fprintf(stderr, "ERROR: read json %s failed.\n", file);
-		return err;
-	}
-
-	root = json_tokener_parse(json);
-	json_object_object_get_ex(root, "plotcake", &info);
-	json_object_object_get_ex(root, "plot", &plot);
 
 #define J_STRING(name)     \
 	json_object *name; \
@@ -524,9 +646,34 @@ static int load_json(struct plot *p, const char *file)
 		fprintf(stderr, "%s %lf\n", #value, value##_d); \
 	}
 
+static int __load_line_from_json(struct plot *p, const char *file,
+				 json_object *plot);
+
+static int load_json(struct plot *p, const char *file)
+{
+	int err;
+	char *json;
+
+	json_object *root, *info, *plot;
+
+	err = alloc_buf_read_file(file, &json);
+	if (err < 0) {
+		fprintf(stderr, "ERROR: read json %s failed.\n", file);
+		return err;
+	}
+
+	root = json_tokener_parse(json);
+	json_object_object_get_ex(root, "plotcake", &info);
+	json_object_object_get_ex(root, "plot", &plot);
+
 	J_STRING(version);
 	J_GET_VALUE(info, "version", version);
 	J_GET_STRING(version);
+
+	J_STRING(type);
+	J_GET_VALUE(plot, "type", type);
+	J_GET_STRING(type);
+	p->plot_type = plot_type_from_name(type_s);
 
 	J_STRING(title);
 	J_GET_VALUE(plot, "title", title);
@@ -543,15 +690,33 @@ static int load_json(struct plot *p, const char *file)
 	J_GET_STRING(ylabel);
 	set_plot_ylabel(p, ylabel_s);
 
+	if (p->plot_type == PLOT_TYPE_LINE) {
+		err = __load_line_from_json(p, file, plot);
+	} else if (p->plot_type == PLOT_TYPE_SCATTER) {
+		fprintf(stderr, "not support read scatter from json yet.\n");
+		err = -ENOTSUP;
+	}
+
+done:
+	free(json);
+	return err;
+}
+
+static int __load_line_from_json(struct plot *p, const char *file,
+				 json_object *plot)
+{
+	int err = 0;
+	json_object *lgroups, *lines, *values;
+
 	/* x axis type */
 	J_STRING(x_type);
 	J_GET_VALUE(plot, "x-type", x_type);
 	J_GET_STRING(x_type);
-	p->x_type = get_x_axis_type(x_type_s);
-	if (p->x_type < 0) {
+	p->__line.x_type = get_ln_x_type(x_type_s);
+	if (p->__line.x_type < 0) {
 		fprintf(stderr, "ERROR: unknown x axis type '%s' in %s.\n",
 			x_type_s, file);
-		err = p->x_type;
+		err = p->__line.x_type;
 		goto done;
 	}
 
@@ -589,7 +754,7 @@ static int load_json(struct plot *p, const char *file)
 			if (p->debug)
 				printf("line id %s\n", lid_s);
 
-			struct lgroup *lg = plot_lgroup(p, lgid_i);
+			struct lgroup *lg = plot_lgroup(&p->__line, lgid_i);
 			if (!lg) {
 				fprintf(stderr, "ERROR: not found lgroup %d.\n",
 					lgid_i);
@@ -608,7 +773,7 @@ static int load_json(struct plot *p, const char *file)
 			J_STRING(lcolor);
 			J_GET_VALUE(line, "color", lcolor);
 			J_GET_STRING(lcolor);
-			if (!lcolor_hasname(lcolor_s)) {
+			if (!data_color_hasname(lcolor_s)) {
 				fprintf(stderr, "ERROR: unknown color '%s'.\n",
 					lcolor_s);
 				err = -ENOENT;
@@ -618,7 +783,7 @@ static int load_json(struct plot *p, const char *file)
 			J_STRING(ltype);
 			J_GET_VALUE(line, "type", ltype);
 			J_GET_STRING(ltype);
-			if (!ltype_hasname(ltype_s)) {
+			if (!draw_ops_has_name(ltype_s)) {
 				fprintf(stderr,
 					"ERROR: unknown line type '%s'.\n",
 					ltype_s);
@@ -627,8 +792,8 @@ static int load_json(struct plot *p, const char *file)
 			}
 
 			/* Create new line */
-			new_line_ops(lg, lname_s, lcolor_name2num(lcolor_s),
-				     ltype_name2ops(ltype_s));
+			new_line_ops(lg, lname_s, data_color_name2num(lcolor_s),
+				     draw_ops_name2ops(ltype_s));
 
 			J_INT(vcount);
 			J_GET_VALUE(line, "vcount", vcount);
@@ -638,7 +803,7 @@ static int load_json(struct plot *p, const char *file)
 
 			json_object_object_foreach(values, vid_s, value)
 			{
-				struct x_axis_value xv;
+				struct ln_x_value xv;
 				struct line *line;
 
 				if (p->debug)
@@ -698,21 +863,20 @@ static int load_json(struct plot *p, const char *file)
 				}
 
 				/* insert value to line */
-				line_add_value(line, v_d, -1, &xv);
+				line_add_value(line, v_d, &xv);
 			}
 		}
 	}
+
+done:
+	return err;
+}
 
 #undef J_STRING
 #undef J_INT
 #undef J_GET_VALUE
 #undef J_GET_STRING
 #undef J_GET_INT
-
-done:
-	free(json);
-	return err;
-}
 #endif
 
 static struct plot_file_operations pf_ops[] = {
@@ -788,20 +952,20 @@ static int file_create_lines(struct lgroup *lg, void *arg)
 	return 0;
 }
 
-static void file_update_data(struct lgroup *lg, void *arg)
+static void file_update_lines(struct lgroup *lg, void *arg)
 {
 	// TODO
 }
 
-static void file_plot_debug(const struct lgroup *lg, void *arg)
+static void file_debug_lines(const struct lgroup *lg, void *arg)
 {
 	// TODO
 }
 
 static struct lgroup_operations file_ops = {
 	.create_lines = file_create_lines,
-	.update_data = file_update_data,
-	.plot_debug = file_plot_debug,
+	.update_lines = file_update_lines,
+	.debug_lines = file_debug_lines,
 };
 
 struct lgroup lg_file = {

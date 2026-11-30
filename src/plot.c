@@ -15,72 +15,15 @@
 #include "utils.h"
 #include "dialog.h"
 #include "plotcake.h"
+#include "color.h"
+#include "log.h"
+#include "stdin.h"
+#include "loadavg.h"
 
-static chtype colors[C_MAX] = { 0 };
 static const char *verstring = GIT_REPO " " MY_VERSION;
 
 static int __paint_help_win(struct plot *p, bool init);
-static int __paint_llabels_win(struct plot *p, bool init);
-
-int plot_add_lgroup(struct plot *p, struct lgroup *lg, void *lg_ops_arg)
-{
-	if (!p->lghead) {
-		p->lghead = lg;
-		p->lgcount = 1;
-	} else {
-		p->lgtail->next = lg;
-		p->lgcount++;
-	}
-	p->lgtail = lg;
-	lg->plot = p;
-	lg->id = p->lgcount;
-	if (lg->ops) {
-		lg->ops->arg = lg_ops_arg;
-	}
-
-	assert(!(!lg->ops && lg_ops_arg) && "not allow none-ops with ops arg");
-	return 0;
-}
-
-struct lgroup *plot_lgroup(const struct plot *p, int idx)
-{
-	for_each_lgroup(p, lg)
-	{
-		if (lg->id == idx)
-			return lg;
-	}
-	return NULL;
-}
-
-void init_flavor(bool transparent_bg)
-{
-	if (has_colors()) {
-		int bg = COLOR_BLACK;
-		start_color();
-
-		if (transparent_bg) {
-			use_default_colors();
-			bg = -1;
-		}
-#define SET_COLOR(num, fg)                        \
-	init_pair(num + 1, (short)fg, (short)bg); \
-	colors[num] |= (chtype)COLOR_PAIR(num + 1)
-
-		SET_COLOR(C_GREEN, COLOR_GREEN);
-		SET_COLOR(C_RED, COLOR_RED);
-		SET_COLOR(C_CYAN, COLOR_CYAN);
-		SET_COLOR(C_WHITE, COLOR_WHITE);
-		SET_COLOR(C_MAGENTA, COLOR_MAGENTA);
-		SET_COLOR(C_BLUE, COLOR_BLUE);
-		SET_COLOR(C_YELLOW, COLOR_YELLOW);
-#undef SET_COLOR
-	}
-}
-
-chtype getflavor(enum lcolor_enum color)
-{
-	return colors[color];
-}
+static int __paint_legends_win(struct plot *p, bool init);
 
 int plot_height(const struct plot *p)
 {
@@ -132,6 +75,7 @@ void plot_update_size(struct plot *p, bool init)
 	case 'r':
 	case 's':
 	case 't':
+	case 'x': /* 'x' need update in vertical plotting mode */
 		p->bnd.top = p->bnd_prev_max.top;
 		p->bnd.bottom = p->bnd_prev_max.bottom;
 		p->bnd.left = p->bnd_prev_max.left;
@@ -153,13 +97,12 @@ void __plot_warning(const struct plot *p, char *fmt, ...)
 	va_start(va, fmt);
 	vsnprintf(buff, 256, fmt, va);
 	va_end(va);
-	attron(colors[C_RED] | A_BOLD);
+	attron(getflavor(C_RED) | A_BOLD);
 	mvaddstr(plot_height(p) / 2, (plot_width(p) - strlen(buff)) / 2, buff);
-	attroff(colors[C_RED] | A_BOLD);
+	attroff(getflavor(C_RED) | A_BOLD);
 }
 
-static int get_plot_value_heigh(const struct plot *p, double min, double max,
-				double v)
+int get_plot_value_heigh(const struct plot *p, double min, double max, double v)
 {
 	double span = .0f, diff = .0f;
 	int ret;
@@ -183,318 +126,104 @@ static int get_plot_value_heigh(const struct plot *p, double min, double max,
 	return ret;
 }
 
-static double get_plot_value(const struct plot *p, const struct value *v)
+int get_plot_value_width(const struct plot *p, double min, double max, double v)
 {
-	double val = v->v;
+	double span = .0f, diff = .0f;
+	int ret;
 
-	if (p->curve_type == CURVE_TYPE_LOGARITHMIC)
-		val = v->log_v;
-	else if (p->curve_type == CURVE_TYPE_LOGARITHMIC10)
-		val = v->log10_v;
-	else if (p->curve_type == CURVE_TYPE_EXPONENTIAL)
-		val = v->exp_v;
-	else if (p->curve_type == CURVE_TYPE_DELTA &&
-		 !p->enable_stacked_line_chart)
-		val = delta_v(v);
+	if (max == min || max == 0.0 || max < min) {
+		diff = 0;
+		span = 1;
+	} else {
+		diff = v - min;
+		span = max - min;
+	}
 
-	return val;
+	int val = diff * (p->plotwidth - 2) / span;
+
+	if (p->vertical_plotting) {
+		ret = p->bnd.left + 1 + val;
+	} else {
+		if (p->plot_type == PLOT_TYPE_LINE) {
+			ret = p->plotwidth + p->bnd.right - 1 - val;
+		} else if (p->plot_type == PLOT_TYPE_SCATTER) {
+			ret = p->bnd.left + 1 + val;
+		}
+	}
+
+	return ret;
 }
 
-static int paint_y0_line(const struct plot *p, double min, double max)
+bool enabled_stacked_line_chart(const struct plot *p)
 {
-	if (min > 0 || max < 0) {
-		return 0;
+	if (p->plot_type == PLOT_TYPE_LINE) {
+		return p->__line.enable_stacked_line_chart;
 	}
-	double h = get_plot_value_heigh(p, min, max, 0);
-
-	attron(A_DIM);
-	for (int i = 0; i < p->plotwidth - 1; i++) {
-		if (p->vertical_plotting) {
-			mvwprintw(p->win, p->bnd.left + 1 + i, h, "|");
-		} else {
-			mvwprintw(p->win, h, p->bnd.left + 1 + i, "-");
-		}
-	}
-	attroff(A_DIM);
-	return 0;
+	return false;
 }
 
-/**
- * @start: start point of line.
- * @len: number of value to plot.
- * @max and @min is algorithm value, in the case of a logarithmic plot, 'max'
- * is already a logarithmic value.
- */
-static void __paint_line(struct plot *p, const struct lgroup *lg,
-			 const struct line *ln, int start, int len, int shift,
-			 double max, double min, double *stacked_line,
-			 bool first_line)
+void set_stacked_line_chart(struct plot *p, bool t)
 {
-	int iv;
-	int prev_h = -1;
-	bool is_last_v = false;
-	chtype color = colors[ln->color];
-
-	const long ln_shift_count = ln->count - shift;
-	const int nvs = (ln_shift_count + p->plotscaling - 1) / p->plotscaling;
-
-	iv = -1;
-	for_each_value(ln, v)
-	{
-		iv++;
-		/**
-		 * The number of data points may be greater than the horizontal
-		 * size of the plotting area, so it is necessary to first skip
-		 * the data points that exceed the plotting area.
-		 *
-		 * line: |------------------------| line count
-		 *
-		 *                      <--shift--> plotshift * plotscaling
-		 *
-		 *       |--------------|           @ln_shift_count
-		 *
-		 * plot:        |=======|           plotwidth * plotscaling
-		 *
-		 *              ^ start
-		 *                      ^ start + len
-		 *
-		 *     ^^^^^ skip
-		 *
-		 * see also paint_lgroup().
-		 */
-		if (iv <= start || iv >= start + len) {
-			continue;
-		}
-
-		if (iv % p->plotscaling != 0) {
-			continue;
-		}
-
-		if (iv > start + len - p->plotscaling - 1) {
-			is_last_v = true;
-		}
-
-		double real_v = get_plot_value(p, v);
-
-		/**
-		 * 1. the last value of line may be NaN, see delta_v()
-		 */
-		if (isnan(real_v)) {
-			iv = ln_shift_count;
-			goto print_llabel;
-		}
-
-		if (stacked_line) {
-			if (first_line) {
-				stacked_line[iv] = real_v;
-			} else {
-				stacked_line[iv] += real_v;
-			}
-		}
-
-		double plot_v;
-		if (stacked_line) {
-			plot_v = stacked_line[iv];
-		} else {
-			plot_v = real_v;
-		}
-		int ivs = (iv + p->plotscaling - 1) / p->plotscaling;
-
-		int h = get_plot_value_heigh(p, min, max, plot_v);
-		int w = p->plotwidth + p->bnd.left - (nvs - ivs);
-
-		attron(color);
-		if (p->vertical_plotting) {
-			ln->ops->vertical(p, p->win, w, h, 1);
-		} else {
-			ln->ops->horizon(p, p->win, h, w, 1);
-		}
-		attroff(color);
-
-		/**
-		 * Print the corner, like: ---+
-		 *                            |
-		 *                            +----
-		 */
-		if (prev_h != -1) {
-			attron(color);
-			if (prev_h > h) {
-				if (p->vertical_plotting) {
-					ln->ops->lrcorner(p, p->win, w, prev_h);
-					ln->ops->ulcorner(p, p->win, w, h);
-					ln->ops->horizon(p, p->win, w, h + 1,
-							 prev_h - h - 1);
-				} else {
-					ln->ops->lrcorner(p, p->win, prev_h, w);
-					ln->ops->ulcorner(p, p->win, h, w);
-					ln->ops->vertical(p, p->win, h + 1, w,
-							  prev_h - h - 1);
-				}
-			} else if (h > prev_h) {
-				if (p->vertical_plotting) {
-					ln->ops->llcorner(p, p->win, w, prev_h);
-					ln->ops->urcorner(p, p->win, w, h);
-					ln->ops->horizon(p, p->win, w,
-							 prev_h + 1,
-							 h - prev_h - 1);
-				} else {
-					ln->ops->urcorner(p, p->win, prev_h, w);
-					ln->ops->llcorner(p, p->win, h, w);
-					ln->ops->vertical(p, p->win, prev_h + 1,
-							  w, h - prev_h - 1);
-				}
-			}
-			attroff(color);
-		}
-
-		prev_h = h;
-
-		/* set x axis */
-		if ((ivs - 1) % (p->vertical_plotting ? 1 : 10) == 0) {
-			int y, x, n = 0;
-			char buf[32];
-
-			if (p->vertical_plotting) {
-				y = w;
-				x = 0;
-			} else {
-				y = plot_height(p) - p->bnd.bottom + 1;
-				x = w;
-			}
-			switch (p->x_type) {
-			case X_TIMEVAL:
-				timeval_str(&v->x_v.tv, buf);
-				n = strlen(buf);
-				break;
-			case X_INDEX:
-				n = snprintf(buf, sizeof(buf), "%ld",
-					     v->x_v.idx);
-				break;
-			default:
-				break;
-			}
-			mvprintw(y, x, "%s", buf);
-
-			/* vertical plotting need update bottom boundary size */
-			if (p->vertical_plotting &&
-			    p->bnd_prev_max.bottom < n) {
-				p->bnd_prev_max.bottom = n;
-			}
-		}
-
-		/* set y axis */
-		char sv[128];
-		int nc;
-		int sz = sizeof(sv);
-
-		if (p->curve_type == CURVE_TYPE_LOGARITHMIC) {
-			nc = snprintf(sv, sz, "s*log(1+|%.3f|)=%.3f", v->v,
-				      real_v);
-		} else if (p->curve_type == CURVE_TYPE_LOGARITHMIC10) {
-			nc = snprintf(sv, sz, "s*log10(1+|%.3f|)=%.3f", v->v,
-				      real_v);
-		} else if (p->curve_type == CURVE_TYPE_EXPONENTIAL) {
-			nc = snprintf(sv, sz, "exp(%.3f)=%.3f", v->v, real_v);
-		} else if (p->curve_type == CURVE_TYPE_DELTA &&
-			   !p->enable_stacked_line_chart) {
-			nc = snprintf(sv, sz, "delta(%.3f-%.3f)=%.3f",
-				      v->next->v, v->v, real_v);
-		} else {
-			nc = snprintf(sv, sz, "%.3f", real_v);
-		}
-
-		if (p->enable_stacked_line_chart && plot_v != real_v) {
-			nc += snprintf(sv + strlen(sv), sz - strlen(sv),
-				       "[%.3f]", plot_v);
-		}
-
-		/* horizontal plotting need update bottom boundary size */
-		if (!p->vertical_plotting && p->bnd_prev_max.left < nc) {
-			p->bnd_prev_max.left = nc;
-		}
-
-		attron(color);
-		if (p->vertical_plotting && is_last_v) {
-			/**
-			 * TODO: Printing should be better here, right now, we
-			 * just print last value, however.
-			 */
-			mvprintw(p->bnd.left - 1, h, "%s", sv);
-		} else {
-			mvprintw(h, 0, "%s", sv);
-		}
-		attroff(color);
-
-print_llabel:
-		attron(color);
-		if (iv + 1 + p->plotscaling > ln_shift_count) {
-			if (p->vertical_plotting) {
-				int y = p->plotwidth + p->bnd.left;
-				mvprintw(y, h, "%s", ln->name);
-				if (p->debug) {
-					mvprintw(y + 1, h, "%ld", ln->count);
-					mvprintw(y + 2, h, "%.1f", ln->min->v);
-					mvprintw(y + 3, h, "%.1f", ln->max->v);
-				}
-			} else {
-				mvprintw(h, w + 1, "%s", ln->name);
-				nc = strlen(ln->name);
-				if (p->bnd_prev_max.right < nc)
-					p->bnd_prev_max.right = nc;
-
-				if (p->debug) {
-					mvprintw(h + 1, w + 1, "%ld",
-						 ln->count);
-					mvprintw(h + 2, w + 1, "%.1f",
-						 ln->min->v);
-					mvprintw(h + 3, w + 1, "%.1f",
-						 ln->max->v);
-				}
-			}
-		}
-		attroff(color);
-	}
+	p->__line.enable_stacked_line_chart = t;
 }
 
 static void __draw_title(const struct plot *p)
 {
+	double loads[3];
+	char loads_str[64];
 	char buf[sizeof(p->title) + 128];
 	int col = p->vertical_plotting ? plot_height(p) : plot_width(p);
 
-	if (p->curve_type == CURVE_TYPE_LOGARITHMIC)
+	if (p->math_trans == MATH_TRANS_LOGARITHMIC)
 		snprintf(buf, sizeof(buf), "%s (signed logarithmic)", p->title);
-	else if (p->curve_type == CURVE_TYPE_LOGARITHMIC10)
+	else if (p->math_trans == MATH_TRANS_LOGARITHMIC10)
 		snprintf(buf, sizeof(buf), "%s (base-10 signed logarithmic)",
 			 p->title);
-	else if (p->curve_type == CURVE_TYPE_EXPONENTIAL)
+	else if (p->math_trans == MATH_TRANS_EXPONENTIAL)
 		snprintf(buf, sizeof(buf), "%s (base-e exponential)", p->title);
-	else if (p->curve_type == CURVE_TYPE_DELTA &&
-		 !p->enable_stacked_line_chart)
+	else if (p->math_trans == MATH_TRANS_DELTA &&
+		 !enabled_stacked_line_chart(p))
 		snprintf(buf, sizeof(buf), "%s (delta)", p->title);
 	else
 		snprintf(buf, sizeof(buf), "%s", p->title);
 
-	if (p->enable_stacked_line_chart) {
+	if (enabled_stacked_line_chart(p)) {
 		strncat(buf, "[stacked]", sizeof(buf) - strlen(buf) - 1);
 	}
 
-	wattron(p->win, colors[C_BLUE] | A_BOLD);
+	/* plot title */
+	wattron(p->win, getflavor(C_BLUE) | A_BOLD);
 	mvaddstr(0, (col - strlen(buf)) / 2, buf);
-	wattroff(p->win, colors[C_BLUE] | A_BOLD);
+	wattroff(p->win, getflavor(C_BLUE) | A_BOLD);
 
 	if (p->debug) {
 		char buf2[64];
 		snprintf(buf2, sizeof(buf2), "<pid:%d>", getpid());
 		mvaddstr(1, (col - strlen(buf2)) / 2, buf2);
 	}
+
+	/* plot loadavg */
+	get_loads(loads);
+	snprintf(loads_str, sizeof(loads_str), "%.2f %.2f %.2f", loads[0],
+		 loads[1], loads[2]);
+	mvwprintw(p->win, 0, p->horizontal - strlen(loads_str), "%s",
+		  loads_str);
+}
+
+const char *get_plot_xlabel(const struct plot *p)
+{
+	return p->label_x[0] != '\0' ?
+		       p->label_x :
+		       (p->plot_type == PLOT_TYPE_LINE ?
+				ln_x_label_str(p->__line.x_type) :
+				"x" /* TODO: for scatter */);
 }
 
 static void __draw_axes(const struct plot *p)
 {
-	const struct ltype_ops *ops = ltype_type2ops(p->axis_curve_type);
-	const char *labelx = p->label_x[0] != '\0' ?
-				     p->label_x :
-				     x_axis_label_str(p->x_type);
+	const struct draw_operations *ops =
+		draw_ops_type2ops(p->axis_curve_type);
+	const char *labelx = get_plot_xlabel(p);
 
 	if (p->vertical_plotting) {
 		/* x axis */
@@ -509,13 +238,15 @@ static void __draw_axes(const struct plot *p)
 			    p->plotheight + p->bnd.bottom);
 		/* [0,0] corner */
 		ops->ulcorner(p, p->win, p->bnd.left, p->bnd.bottom);
-		/* y axis labels */
-		mvaddstr(p->bnd.left - 2,
-			 p->plotheight + p->bnd.bottom + p->bnd.top -
-				 strlen(p->label_y),
-			 p->label_y);
-		/* x axis labels */
-		mvaddstr(p->plotwidth + p->bnd.left + 1, 1, labelx);
+		if (!plot_axis_curve_type_empty(p)) {
+			/* y axis labels */
+			mvaddstr(p->bnd.left - 2,
+				 p->plotheight + p->bnd.bottom + p->bnd.top -
+					 strlen(p->label_y),
+				 p->label_y);
+			/* x axis labels */
+			mvaddstr(p->plotwidth + p->bnd.left + 1, 1, labelx);
+		}
 	} else {
 		/* x axis */
 		ops->horizon(p, p->win, p->plotheight + p->bnd.top, p->bnd.left,
@@ -530,14 +261,16 @@ static void __draw_axes(const struct plot *p)
 		ops->llcorner(p, p->win, p->plotheight + p->bnd.top,
 			      p->bnd.left);
 
-		/* x/y axis labels */
-		mvaddstr(p->bnd.top - 1, p->bnd.left, p->label_y);
-		/**
-		 * If an x-axis label is set, display it directly; otherwise,
-		 * adjust the x-axis label based on the type.
-		 */
-		mvaddstr(p->plotheight + p->bnd.top + 1,
-			 p->plotwidth + p->bnd.left, labelx);
+		if (!plot_axis_curve_type_empty(p)) {
+			/* x/y axis labels */
+			mvaddstr(p->bnd.top - 1, p->bnd.left, p->label_y);
+			/**
+			 * If an x-axis label is set, display it directly;
+			 * otherwise, adjust the x-axis label based on the type.
+			 */
+			mvaddstr(p->plotheight + p->bnd.top + 1,
+				 p->plotwidth + p->bnd.left, labelx);
+		}
 	}
 }
 
@@ -570,7 +303,16 @@ static void __draw_footer(const struct plot *p)
 	mvaddstr(h - 1, w - strlen(verstring) - 1, verstring);
 
 	if (p->debug) {
-		mvprintw(h - 2, 0, PLOT_INF0_FMT, PLOT_INF0_ARG(p));
+		char footer[512];
+		snprintf(footer, 512, PLOT_INF0_FMT, PLOT_INF0_ARG(p));
+		if (p->plot_type == PLOT_TYPE_LINE) {
+			int skip = strlen(footer);
+			snprintf(footer + skip, 512 - skip, " " __LINE_INF0_FMT,
+				 __LINE_INF0_ARG(p));
+		} else {
+			/* TODO: scatter debug info */
+		}
+		mvprintw(h - 2, 0, "%s", footer);
 		mvprintw(h - 1, 0, KEYBOARD_INF0_FMT, KEYBOARD_INF0_ARG(p->kb));
 	}
 }
@@ -579,8 +321,8 @@ static void paint_lgroup(struct plot *p, const struct lgroup *lg)
 {
 	double max, min, max_stacked, min_stacked;
 	int start = -1;
-	int draw_len = p->plotwidth * p->plotscaling;
-	unsigned long shift = plot_shift(p);
+	int draw_len = p->plotwidth * p->__line.ln_x_scale;
+	unsigned long shift = plot_ln_shift(p);
 	bool first_line = true;
 	unsigned long max_nr_values = 0;
 
@@ -604,48 +346,48 @@ static void paint_lgroup(struct plot *p, const struct lgroup *lg)
 		 * If the amount of data is insufficient to fill a screen, then
 		 * @shift is meaningless, so clear it.
 		 */
-		const int _nvs =
-			(l->count + p->plotscaling - 1) / p->plotscaling;
+		const int _nvs = (l->count + p->__line.ln_x_scale - 1) /
+				 p->__line.ln_x_scale;
 		if (p->plotwidth > _nvs) {
-			p->plotshift = shift = 0;
+			p->__line.x_shift_left = shift = 0;
 		}
 
 		start = l->count - draw_len - shift;
 
 		double _max, _min;
-		if (p->curve_type == CURVE_TYPE_DELTA &&
-		    !p->enable_stacked_line_chart) {
-			_max = line_range_delta_max(l, start, p->plotscaling,
-						    draw_len);
-			_min = line_range_delta_min(l, start, p->plotscaling,
-						    draw_len);
+		if (p->math_trans == MATH_TRANS_DELTA &&
+		    !enabled_stacked_line_chart(p)) {
+			_max = line_range_delta_max(
+				l, start, p->__line.ln_x_scale, draw_len);
+			_min = line_range_delta_min(
+				l, start, p->__line.ln_x_scale, draw_len);
 		} else {
-			_max = line_range_max(l, start, p->plotscaling,
+			_max = line_range_max(l, start, p->__line.ln_x_scale,
 					      draw_len);
-			_min = line_range_min(l, start, p->plotscaling,
+			_min = line_range_min(l, start, p->__line.ln_x_scale,
 					      draw_len);
 		}
 
-		switch (p->curve_type) {
-		case CURVE_TYPE_LOGARITHMIC:
+		switch (p->math_trans) {
+		case MATH_TRANS_LOGARITHMIC:
 			_max = signed_log_trans(_max);
 			_min = signed_log_trans(_min);
 			break;
-		case CURVE_TYPE_LOGARITHMIC10:
+		case MATH_TRANS_LOGARITHMIC10:
 			_max = signed_log10_trans(_max);
 			_min = signed_log10_trans(_min);
 			break;
-		case CURVE_TYPE_EXPONENTIAL:
+		case MATH_TRANS_EXPONENTIAL:
 			_max = exp(_max);
 			_min = exp(_min);
 			break;
-		case CURVE_TYPE_DELTA:
-		case CURVE_TYPE_NONE:
+		case MATH_TRANS_DELTA:
+		case MATH_TRANS_NONE:
 		default:
 			break;
 		}
 
-		if (p->enable_stacked_line_chart) {
+		if (enabled_stacked_line_chart(p)) {
 			if (first_line) {
 				max_stacked = _max;
 				min_stacked = _min;
@@ -663,20 +405,20 @@ static void paint_lgroup(struct plot *p, const struct lgroup *lg)
 	}
 
 	/* draw zero y line if needed */
-	if (p->enable_stacked_line_chart) {
+	if (enabled_stacked_line_chart(p)) {
 		paint_y0_line(p, min_stacked, max_stacked);
 	} else {
 		paint_y0_line(p, min, max);
 	}
 
 	double *stacked_line = NULL;
-	if (p->enable_stacked_line_chart) {
+	if (enabled_stacked_line_chart(p)) {
 		size_t sz = max_nr_values * sizeof(double);
 		stacked_line = (double *)malloc(sz);
 		memset(stacked_line, 0x0, sz);
 	}
 
-	if (p->enable_stacked_line_chart) {
+	if (enabled_stacked_line_chart(p)) {
 		first_line = true;
 	}
 
@@ -685,42 +427,84 @@ static void paint_lgroup(struct plot *p, const struct lgroup *lg)
 		if (l->count <= 0)
 			continue;
 		__paint_line(p, lg, l, start, draw_len, shift,
-			     p->enable_stacked_line_chart ? max_stacked : max,
-			     p->enable_stacked_line_chart ? min_stacked : min,
+			     enabled_stacked_line_chart(p) ? max_stacked : max,
+			     enabled_stacked_line_chart(p) ? min_stacked : min,
 			     stacked_line, first_line);
 		first_line = false;
 	}
 
-	if (p->enable_stacked_line_chart) {
+	if (enabled_stacked_line_chart(p)) {
 		free(stacked_line);
 	}
 
-	if (p->debug && lg->ops && lg->ops->plot_debug)
-		lg->ops->plot_debug(lg, lg->ops->arg);
+	if (p->debug && lg->ops && lg->ops->debug_lines) {
+		lg->ops->debug_lines(lg, lg->ops->arg);
+	}
 }
 
-void __plot_debug_llabel(const struct lgroup *lg, int y, int x)
+struct scatter_arg {
+	struct {
+		double x, y;
+	} min, max;
+};
+
+static void paint_scatter(struct plot *p, const struct scatter *s,
+			  struct scatter_arg *arg)
 {
-	int i = 0;
+	double min_x = arg->min.x;
+	double min_y = arg->min.y;
+	double max_x = arg->max.x;
+	double max_y = arg->max.y;
+	int n = 0;
 
-	for_each_line(lg, ln)
+	if (!plot_axis_curve_type_empty(p)) {
+		paint_x0_line(p, min_x, max_x);
+		paint_y0_line(p, min_y, max_y);
+	}
+
+	for_each_point(s, point)
 	{
-		chtype color = getflavor(ln->color);
-		attron(color);
-		if (ln->count <= 0)
-			mvprintw(i + y, x, "%d: %s: %ld", ln->id, ln->name,
-				 ln->count);
-		else {
-			char buf[64];
+		double x = point->x.v;
+		double y = point->y.v;
+		int h, w, win_h, win_w;
 
-			mvprintw(i + y, x, "%d: %s: %ld %f x(%s) y(%lf~%lf)",
-				 ln->id, ln->name, ln->count, ln->tail->v,
-				 x_axis_range_str(lg->plot->x_type,
-						  &ln->x_range, buf),
-				 ln->min->v, ln->max->v);
+		h = get_plot_value_heigh(p, min_y, max_y, y);
+		w = get_plot_value_width(p, min_x, max_x, x);
+
+		win_h = p->vertical_plotting ? w : h;
+		win_w = p->vertical_plotting ? h : w;
+
+		wattron(p->win, getflavor(s->color) | A_BOLD);
+		s->ops->point(p, p->win, win_h, win_w);
+		wattroff(p->win, getflavor(s->color) | A_BOLD);
+
+		if (n == 0 || n == s->count / 2 || n == s->count - 1 ||
+		    (p->debug && n % 50 == 0)) {
+			wattron(p->win, A_DIM);
+			mvwprintw(p->win, win_h + 1, win_w + 1, "(%.3f,%.3f)",
+				  x, y);
+			wattroff(p->win, A_DIM);
 		}
-		attroff(color);
-		i++;
+
+		n++;
+	}
+
+	/**
+	 * There will always be an active `lgroup`, as it points to a static
+	 * `lgroup` structure—for example, `lg_stdin`.
+	 *
+	 * Therefore, we can assemble an `lgroup` structure and an `stdin_arg`
+	 * structure to invoke `stdin_debug_lines()`, thereby reusing the code.
+	 */
+	if (p->debug) {
+		struct lgroup *lg = p->__line.lghead;
+		struct stdin_arg *ln_arg = lg->ops->arg;
+
+		struct stdin_arg arg = {
+			.nline = p->__scatter.sccount,
+			.line_buff = ln_arg->line_buff,
+		};
+		stdin_debug_lines(lg, &arg);
 	}
 }
 
@@ -732,9 +516,45 @@ static void __paint_plot(struct plot *p)
 	__draw_title(p);
 	__draw_axes(p);
 
-	for_each_lgroup(p, lg)
-	{
-		paint_lgroup(p, lg);
+	if (p->plot_type == PLOT_TYPE_LINE) {
+		for_each_lgroup(&p->__line, lg)
+		{
+			paint_lgroup(p, lg);
+		}
+	} else if (p->plot_type == PLOT_TYPE_SCATTER) {
+		struct scatter_arg arg;
+		arg.min.x = DBL_MAX;
+		arg.min.y = DBL_MAX;
+		arg.max.x = -DBL_MAX;
+		arg.max.y = -DBL_MAX;
+
+		for_each_scatter(&p->__scatter, s)
+		{
+			if (s->count <= 0) {
+				continue;
+			}
+
+			if (arg.min.x > s->min_x->v) {
+				arg.min.x = s->min_x->v;
+			}
+			if (arg.min.y > s->min_y->v) {
+				arg.min.y = s->min_y->v;
+			}
+			if (arg.max.x < s->max_x->v) {
+				arg.max.x = s->max_x->v;
+			}
+			if (arg.max.y < s->max_y->v) {
+				arg.max.y = s->max_y->v;
+			}
+		}
+
+		pc_debug("scatter axis range x(%lf~%lf), y(%lf~%lf)\n",
+			 arg.min.x, arg.max.x, arg.min.y, arg.max.y);
+
+		for_each_scatter(&p->__scatter, s)
+		{
+			paint_scatter(p, s, &arg);
+		}
 	}
 
 	__draw_footer(p);
@@ -742,33 +562,17 @@ static void __paint_plot(struct plot *p)
 	move(0, 0);
 }
 
-/**
- * return the number of lines be created.
- */
-int plot_create_lines(struct plot *p)
+void plot_update_lines(struct plot *p)
 {
-	int err = 0, n = 0;
-	for_each_lgroup(p, lg)
+	/**
+	 * We will handle the scatter operation within the `lgroup` loop, so
+	 * there is no need to replace this loop with `for_each_scatter`.
+	 */
+	for_each_lgroup(&p->__line, lg)
 	{
-		if (!lg->ops || !lg->ops->create_lines)
+		if (!lg->ops || !lg->ops->update_lines)
 			continue;
-		err = lg->ops->create_lines(lg, lg->ops->arg);
-		if (n < 0) {
-			err = n;
-			break;
-		} else if (n > 0)
-			n += err;
-	}
-	return err;
-}
-
-void plot_update_data(struct plot *p)
-{
-	for_each_lgroup(p, lg)
-	{
-		if (!lg->ops || !lg->ops->update_data)
-			continue;
-		lg->ops->update_data(lg, lg->ops->arg);
+		lg->ops->update_lines(lg, lg->ops->arg);
 	}
 }
 
@@ -779,7 +583,7 @@ static void __plot_redraw(struct plot *p)
 
 	erase();
 	erase_dialog(&p->help);
-	erase_dialog(&p->llabels);
+	erase_dialog(&p->legends);
 
 	/**
 	 * Handle the keyboard first, because 'reset' need before paint.
@@ -793,7 +597,7 @@ static void __plot_redraw(struct plot *p)
 	 * Paint the pop dialog window after curves.
 	 */
 	__paint_help_win(p, false);
-	__paint_llabels_win(p, false);
+	__paint_legends_win(p, false);
 }
 
 static void __redraw_id_fn(const struct id_handler *id, void *arg)
@@ -877,12 +681,12 @@ static int __paint_help_win(struct plot *p, bool init)
 		ret = 1;
 	}
 
-	wattron(win, colors[C_BLUE] | A_BOLD);
+	wattron(win, getflavor(C_BLUE) | A_BOLD);
 	set_win_border(win, p->win_border_type);
 	mvwprintw(win, 0, 2, "[ HELP ]");
 	for (int i = n - 1; i >= 0; i--)
 		mvwprintw(win, i + 1, 1, "%s", key_helps[n - i - 1]);
-	wattroff(win, colors[C_BLUE] | A_BOLD);
+	wattroff(win, getflavor(C_BLUE) | A_BOLD);
 
 	return ret;
 }
@@ -891,12 +695,12 @@ static int __paint_help_win(struct plot *p, bool init)
  * @return: return 0, 1, 2 if success, 0: without drawing, 1: create window,
  *          2: not create window.
  */
-static int __paint_llabels_win(struct plot *p, bool init)
+static int __paint_legends_win(struct plot *p, bool init)
 {
 	int ret = 0, i, nline = 0, h, w;
 	int max_name_len = 0;
-	WINDOW *win = p->llabels.win;
-	const int n = 6;
+	WINDOW *win = p->legends.win;
+	int ndraw = 6;
 
 	/**
 	 * If no initialization flag is specified and the window is null, the
@@ -905,42 +709,81 @@ static int __paint_llabels_win(struct plot *p, bool init)
 	if (!init && !win)
 		return 0;
 
-	for_each_lgroup(p, lg)
-	{
-		nline += lg->count;
-		for_each_line(lg, ln)
+#define TITLE_LINES "[ LINES ]"
+#define TITLE_SCATTER "[ SCATTER ]"
+	if (p->plot_type == PLOT_TYPE_LINE) {
+		for_each_lgroup(&p->__line, lg)
 		{
-			int len = strlen(ln->name);
+			nline += lg->count;
+			for_each_line(lg, ln)
+			{
+				int len = strlen(ln->name);
+				if (len > max_name_len)
+					max_name_len = len;
+			}
+		}
+		ndraw = 6;
+		if (max_name_len < sizeof(TITLE_LINES) + 2) {
+			max_name_len = sizeof(TITLE_LINES) + 2;
+		}
+	} else if (p->plot_type == PLOT_TYPE_SCATTER) {
+		nline = p->__scatter.sccount;
+		for_each_scatter(&p->__scatter, s)
+		{
+			int len = strlen(s->name);
 			if (len > max_name_len)
 				max_name_len = len;
 		}
+		ndraw = 1;
+		if (max_name_len < sizeof(TITLE_SCATTER) + 4) {
+			max_name_len = sizeof(TITLE_SCATTER) + 4;
+		}
+	} else {
+		pc_warning("Unknown plot type %d\n", p->plot_type);
 	}
 
 	if (p->vertical_plotting) {
 		h = p->plotwidth / 2 + p->bnd.left - (nline / 2) - 1;
-		w = p->plotheight / 2 + p->bnd.bottom - (max_name_len + n) / 2;
+		w = p->plotheight / 2 + p->bnd.bottom -
+		    (max_name_len + ndraw) / 2;
 	} else {
 		h = p->plotheight / 2 + p->bnd.top - (nline / 2) - 1;
-		w = p->plotwidth / 2 + p->bnd.left - (max_name_len + n) / 2;
+		w = p->plotwidth / 2 + p->bnd.left - (max_name_len + ndraw) / 2;
 	}
 
 	if (init && win) {
 		ret = 2;
 	} else if (init && !win) {
-		win = newwin(nline + 2, max_name_len + n + 3, h, w);
-		new_dialog(&p->llabels, win);
+		/**
+		 * 3: 2 window border and 1 space between draw and name.
+		 */
+		win = newwin(nline + 2, max_name_len + ndraw + 3, h, w);
+		new_dialog(&p->legends, win);
 		ret = 1;
 	}
 
-	i = 0;
-	for_each_lgroup(p, lg)
-	{
-		for_each_line(lg, ln)
+	if (p->plot_type == PLOT_TYPE_LINE) {
+		i = 0;
+		for_each_lgroup(&p->__line, lg)
 		{
-			wattron(win, colors[ln->color] | A_BOLD);
-			ln->ops->horizon(p, win, i + 1, 1, n);
-			mvwprintw(win, i + 1, n + 1, " %s", ln->name);
-			wattroff(win, colors[ln->color] | A_BOLD);
+			for_each_line(lg, ln)
+			{
+				wattron(win, getflavor(ln->color) | A_BOLD);
+				ln->ops->horizon(p, win, i + 1, 1, ndraw);
+				mvwprintw(win, i + 1, ndraw + 1, " %s",
+					  ln->name);
+				wattroff(win, getflavor(ln->color) | A_BOLD);
+				i++;
+			}
+		}
+	} else if (p->plot_type == PLOT_TYPE_SCATTER) {
+		i = 0;
+		for_each_scatter(&p->__scatter, s)
+		{
+			wattron(win, getflavor(s->color) | A_BOLD);
+			s->ops->point(p, win, i + 1, 1);
+			mvwprintw(win, i + 1, ndraw + 1, " %s", s->name);
+			wattroff(win, getflavor(s->color) | A_BOLD);
 			i++;
 		}
 	}
@@ -953,7 +796,11 @@ static int __paint_llabels_win(struct plot *p, bool init)
 	 */
 	wattron(win, A_BOLD);
 	set_win_border(win, p->win_border_type);
-	mvwprintw(win, 0, 2, "[ LINES ]");
+	if (p->plot_type == PLOT_TYPE_LINE) {
+		mvwprintw(win, 0, 2, TITLE_LINES);
+	} else if (p->plot_type == PLOT_TYPE_SCATTER) {
+		mvwprintw(win, 0, 2, TITLE_SCATTER);
+	}
 	wattroff(win, A_BOLD);
 
 	return ret;
@@ -995,6 +842,11 @@ static int win_dialog_timer_timeout_handler(long fd, int *reset_fd,
 	dialog_del_from_window(p, d);
 
 	del_dialog(d);
+
+	/**
+	 * delete dialog, thus, need redraw.
+	 */
+	plot_redraw(p);
 	return 0;
 }
 
@@ -1005,11 +857,11 @@ static int win_dialog_help_timer_timeout_handler(long fd, void *arg)
 						&p->help);
 }
 
-static int win_dialog_llabels_timer_timeout_handler(long fd, void *arg)
+static int win_dialog_legends_timer_timeout_handler(long fd, void *arg)
 {
 	struct plot *p = arg;
-	return win_dialog_timer_timeout_handler(fd, &p->llabels_timerfd, p,
-						&p->llabels);
+	return win_dialog_timer_timeout_handler(fd, &p->legends_timerfd, p,
+						&p->legends);
 }
 
 /**
@@ -1042,21 +894,21 @@ static int key_h_handler(int key, void *arg)
 static int key_l_handler(int key, void *arg)
 {
 	struct plot *p = arg;
-	__paint_llabels_win(p, true);
-	if (p->llabels_timerfd != -1) {
-		plotcake_poll_del_fd(p->llabels_timerfd);
-		if (find_id_handler(NULL, p->llabels_timerfd)) {
-			unregister_id(NULL, p->llabels_timerfd);
-			close(p->llabels_timerfd);
+	__paint_legends_win(p, true);
+	if (p->legends_timerfd != -1) {
+		plotcake_poll_del_fd(p->legends_timerfd);
+		if (find_id_handler(NULL, p->legends_timerfd)) {
+			unregister_id(NULL, p->legends_timerfd);
+			close(p->legends_timerfd);
 		}
-		p->llabels_timerfd = -1;
+		p->legends_timerfd = -1;
 	}
-	p->llabels_timerfd = new_timerfd(EXPIRED_USECS_LLABEL * 1000);
-	plotcake_poll_add_fd(p->llabels_timerfd);
-	register_id(NULL, p->llabels_timerfd,
-		    win_dialog_llabels_timer_timeout_handler, p);
-	dialog_del_from_window(p, &p->llabels);
-	dialog_add_to_window(p, &p->llabels);
+	p->legends_timerfd = new_timerfd(EXPIRED_USECS_LEGEND * 1000);
+	plotcake_poll_add_fd(p->legends_timerfd);
+	register_id(NULL, p->legends_timerfd,
+		    win_dialog_legends_timer_timeout_handler, p);
+	dialog_del_from_window(p, &p->legends);
+	dialog_add_to_window(p, &p->legends);
 	return 0;
 }
 
@@ -1067,8 +919,10 @@ static int key_r_handler(int key, void *arg)
 {
 	struct plot *p = arg;
 
-	plot_scaling_init(p);
-	p->plotshift = 0;
+	if (p->plot_type == PLOT_TYPE_LINE) {
+		plot_ln_scale_init(p);
+		p->__line.x_shift_left = 0;
+	}
 	return 0;
 }
 
@@ -1078,7 +932,7 @@ static int key_r_handler(int key, void *arg)
 static int key_s_handler(int key, void *arg)
 {
 	struct plot *p = arg;
-	p->enable_stacked_line_chart = !p->enable_stacked_line_chart;
+	set_stacked_line_chart(p, !enabled_stacked_line_chart(p));
 	return 0;
 }
 
@@ -1088,7 +942,7 @@ static int key_s_handler(int key, void *arg)
 static int key_t_handler(int key, void *arg)
 {
 	struct plot *p = arg;
-	p->curve_type = (p->curve_type + 1) % CURVE_TYPE_MAX;
+	p->math_trans = (p->math_trans + 1) % MATH_TRANS_MAX;
 	return 0;
 }
 
@@ -1098,27 +952,38 @@ static int key_t_handler(int key, void *arg)
 static int key_x_handler(int key, void *arg)
 {
 	struct plot *p = arg;
-	p->x_type = (p->x_type + 1) % X_AXIS_TYPE_MAX;
+	if (p->plot_type == PLOT_TYPE_LINE) {
+		p->__line.x_type = (p->__line.x_type + 1) % X_AXIS_TYPE_MAX;
+	}
 	return 0;
 }
 
 static int key_up_handler(int key, void *arg)
 {
-	plot_scaling_up(arg);
+	struct plot *p = arg;
+	if (p->plot_type == PLOT_TYPE_LINE) {
+		plot_ln_scale_up(arg);
+	}
 	return 0;
 }
 
 static int key_down_handler(int key, void *arg)
 {
-	plot_scaling_down(arg);
+	struct plot *p = arg;
+	if (p->plot_type == PLOT_TYPE_LINE) {
+		plot_ln_scale_down(arg);
+	}
 	return 0;
 }
 
 static int plot_shift_timer_timeout_handler(long fd, void *arg)
 {
 	struct plot *p = arg;
-	p->plotshift = 0;
-	p->plotshift_timerfd = -1;
+
+	if (p->plot_type == PLOT_TYPE_LINE) {
+		p->__line.x_shift_left = 0;
+	}
+	p->shift_timerfd = -1;
 	plotcake_poll_del_fd(fd);
 	unregister_id(NULL, fd);
 	close(fd); /* new_timerfd() */
@@ -1127,10 +992,10 @@ static int plot_shift_timer_timeout_handler(long fd, void *arg)
 
 static int create_shift_timerfd(struct plot *p)
 {
-	if (p->plotshift_timerfd == -1) {
-		p->plotshift_timerfd = new_timerfd(EXPIRED_USECS_SHIFT * 1000);
-		plotcake_poll_add_fd(p->plotshift_timerfd);
-		register_id(NULL, p->plotshift_timerfd,
+	if (p->shift_timerfd == -1) {
+		p->shift_timerfd = new_timerfd(EXPIRED_USECS_SHIFT * 1000);
+		plotcake_poll_add_fd(p->shift_timerfd);
+		register_id(NULL, p->shift_timerfd,
 			    plot_shift_timer_timeout_handler, p);
 	}
 	return 0;
@@ -1139,7 +1004,9 @@ static int create_shift_timerfd(struct plot *p)
 static int key_left_handler(int key, void *arg)
 {
 	struct plot *p = arg;
-	plot_shift_left(p);
+	if (p->plot_type == PLOT_TYPE_LINE) {
+		plot_ln_shift_left(p);
+	}
 	create_shift_timerfd(p);
 	return 0;
 }
@@ -1147,13 +1014,15 @@ static int key_left_handler(int key, void *arg)
 static int key_right_handler(int key, void *arg)
 {
 	struct plot *p = arg;
-	plot_shift_right(p);
+	if (p->plot_type == PLOT_TYPE_LINE) {
+		plot_ln_shift_right(p);
+	}
 	create_shift_timerfd(p);
 	return 0;
 }
 
 int plot_init(struct plot *p, struct keyboard *kb, const char *file, bool debug,
-	      enum x_axis_type x_type, enum ltype_enum axis,
+	      enum ln_x_type x_type, enum draw_ops_type_enum axis,
 	      enum win_border_type win_border)
 {
 	int err = 0;
@@ -1163,18 +1032,22 @@ int plot_init(struct plot *p, struct keyboard *kb, const char *file, bool debug,
 
 	memset(p, 0, sizeof(struct plot));
 
-	plot_scaling_init(p);
+	plot_ln_scale_init(p);
 
+	p->plot_type = PLOT_TYPE_LINE;
 	p->debug = debug;
-	p->axis_curve_type = axis;
+	err = set_plot_axis_curve_type(p, axis);
+	if (err) {
+		return err;
+	}
 	p->win_border_type = win_border;
 	p->kb = kb;
 	if (x_type < X_TIMEVAL || x_type > X_INDEX)
 		return -EINVAL;
-	p->x_type = x_type;
-	p->plotshift_timerfd = -1;
+	p->__line.x_type = x_type;
+	p->shift_timerfd = -1;
 	p->help_timerfd = -1;
-	p->llabels_timerfd = -1;
+	p->legends_timerfd = -1;
 
 	err = err ?: register_key_handler(kb, 'r', p, key_r_handler);
 	err = err ?: register_key_handler(kb, 's', p, key_s_handler);
@@ -1209,14 +1082,51 @@ int plot_destroy(struct plot *p)
 unsigned long plot_mem_size(const struct plot *p)
 {
 	unsigned long bytes = sizeof(struct plot);
-	for_each_lgroup(p, lg)
-	{
-		bytes += sizeof(struct lgroup);
-		for_each_line(lg, ln)
+
+	if (p->plot_type == PLOT_TYPE_LINE) {
+		bytes += sizeof(struct line_plotting);
+		for_each_lgroup(&p->__line, lg)
 		{
-			bytes += sizeof(struct line);
-			bytes += ln->count * sizeof(struct value);
+			bytes += sizeof(struct lgroup);
+			for_each_line(lg, ln)
+			{
+				bytes += sizeof(struct line);
+				bytes += ln->count * sizeof(struct ln_value);
+				bytes += ln->values_arr_cap *
+					 sizeof(struct ln_value *);
+			}
+		}
+	} else if (p->plot_type == PLOT_TYPE_SCATTER) {
+		bytes += sizeof(struct scatter_plotting);
+		for_each_scatter(&p->__scatter, s)
+		{
+			bytes += sizeof(struct scatter);
+			bytes += sizeof(struct __point) * s->count;
 		}
 	}
 	return bytes;
 }
+
+const char *plot_type_name(enum plot_type_enum t)
+{
+	switch (t) {
+	case PLOT_TYPE_LINE:
+		return "line";
+	case PLOT_TYPE_SCATTER:
+		return "scatter";
+	case PLOT_TYPE_UNKNOWN:
+	default:
+		return "unknown";
+	}
+};
+
+enum plot_type_enum plot_type_from_name(const char *name)
+{
+	if (!strcmp(name, "line")) {
+		return PLOT_TYPE_LINE;
+	} else if (!strcmp(name, "scatter")) {
+		return PLOT_TYPE_SCATTER;
+	} else {
+		return PLOT_TYPE_UNKNOWN;
+	}
+};

@@ -31,6 +31,7 @@
 #include <ncurses.h>
 #include <unistd.h>
 #include <sys/epoll.h>
+#include "color.h"
 #include "file.h"
 #include "loadavg.h"
 #include "keyboard.h"
@@ -42,20 +43,24 @@
 #include "utils.h"
 #include "id-handler.h"
 #include "plotcake.h"
+#include "log.h"
+#include "draw.h"
+#include "legend.h"
 
 enum {
 	ARG_LOGARITHMIC = 200,
 	ARG_LOGARITHMIC10,
 	ARG_EXPONENTIAL,
 	ARG_DELTA,
-	ARG_LINE_TYPES,
-	ARG_LINE_COLORS,
+	ARG_DRAW_OPS_PRINT,
+	ARG_COLORS,
 	ARG_X_AXIS_INDEX,
 	ARG_AXIS_CURVE_TYPE,
 	ARG_WIN_BORDER_TYPE,
 	ARG_STDIN_BUFFER_BYTES,
 	ARG_ENABLE_STACKED_LINE_CHART,
 	ARG_VERTICAL_PLOTTING,
+	ARG_BLACK_BACKGROUND,
 };
 
 const char argp_prog_doc[] = ANSI_BOLD
@@ -102,19 +107,18 @@ static const struct argp_option opts[] = {
 	{ "title", 'T', "TITLE", 0, "Specify title" },
 	{ "xlabel", 'x', "LABEL", 0, "Specify x axis label" },
 	{ "ylabel", 'y', "LABEL", 0, "Specify y axis label" },
-	{ "llabel", 'l', "NAME", 0,
+	{ "legend", 'l', "NAME", 0,
 	  "Specify line label (may be listed multiple times)" },
-	{ "ltype", 'L', "TYPE", 0,
-	  "Specify line types, if an invalid value is entered, the supported "
-	  "line types will be listed or use --ltypes show all types supported "
+	{ "draw", 'D', "TYPE", 0,
+	  "Specify draw types, if an invalid value is entered, the supported "
+	  "draw types will be listed or use --draws show all types supported "
 	  "(may be listed multiple times)" },
-	{ "ltypes", ARG_LINE_TYPES, NULL, 1, "Show line types for --ltype" },
-	{ "lcolor", 'C', "COLOR", 0,
+	{ "draws", ARG_DRAW_OPS_PRINT, NULL, 1, "Show draw types for --draw" },
+	{ "color", 'C', "COLOR", 0,
 	  "Specify line colors, if an invalid value is entered, the supported "
 	  "line colors will be listed, can match color prefixes, such as 'r' "
 	  "matching 'red' (may be listed multiple times)" },
-	{ "lcolors", ARG_LINE_COLORS, NULL, 1,
-	  "Show line colors for --lcolor" },
+	{ "colors", ARG_COLORS, NULL, 1, "Show line colors for --color" },
 	{ "ram", 'M', NULL, 1, "Display memory curves instead of loadavg" },
 	{ "interval", 'I', "TIME", 0,
 	  "Specify interval time, the default unit is nanoseconds, but units "
@@ -147,8 +151,8 @@ static const struct argp_option opts[] = {
 	  "Use index as x axis value instead of timeval (shortcut: " KEY_HELP_x
 	  ")." },
 	{ "axis-curve-type", ARG_AXIS_CURVE_TYPE, "TYPE", 0,
-	  "Plotting line types for coordinate axes, the supported types will "
-	  "be listed or use --ltypes show all types supported " },
+	  "Plotting draw types for coordinate axes, the supported types will "
+	  "be listed or use --draws show all types supported " },
 	{ "enable-stacked-line-chart", ARG_ENABLE_STACKED_LINE_CHART, NULL, 1,
 	  "Create a stacked line chart; this type of chart layers multiple "
 	  "data series on top of one another, illustrating both the \"overall "
@@ -157,6 +161,8 @@ static const struct argp_option opts[] = {
 	{ "vertical-plotting", ARG_VERTICAL_PLOTTING, NULL, 1,
 	  "Generally, the x-axis is horizontal and the y-axis is vertical; "
 	  "when plotting in a vertical orientation, the axes are swapped." },
+	{ "black-background", ARG_BLACK_BACKGROUND, NULL, 1,
+	  "The drawing uses a black background instead of a transparent one." },
 	{ "win-border", ARG_WIN_BORDER_TYPE, "[utf8]", 0,
 	  "Sets the border type for the pop-up window; currently, only 'utf8'"
 	  " and 'auto' are supported." },
@@ -180,11 +186,12 @@ static char *file = NULL;
 static char *title = NULL;
 static char *xlabel = NULL;
 static char *ylabel = NULL;
-static enum curve_type curve_type = CURVE_TYPE_NONE;
+static enum math_trans_enum math_trans = MATH_TRANS_NONE;
 static bool enable_stacked_line_chart = false;
 static bool vertical_plotting = false;
-static enum x_axis_type x_type = X_TIMEVAL;
-static enum ltype_enum axis_curve_type = LINE_TYPE_THIN_UNICODE;
+static bool black_background = false;
+static enum ln_x_type x_type = X_TIMEVAL;
+static enum draw_ops_type_enum axis_curve_type = DRAW_OPS_UNICODE_THIN_LINE;
 static enum win_border_type win_border_type = WIN_BORDER_TYPE_DEFAULT;
 
 static struct plot plot = { 0 };
@@ -211,17 +218,17 @@ static error_t parse_arg(int opt, char *arg, struct argp_state *state)
 		title = arg;
 		break;
 	case 'l':
-		err = err ?: enqueue_llabel(arg);
+		err = err ?: enqueue_legend(arg);
 		break;
-	case 'L':
-		if (!ltype_hasname(arg))
+	case 'D':
+		if (!draw_ops_has_name(arg))
 			err = -EINVAL;
-		err = err ?: enqueue_ltype(ltype_name2type(arg));
+		err = err ?: enqueue_draw_ops(draw_ops_name2type(arg));
 		break;
 	case ARG_AXIS_CURVE_TYPE:
-		if (!ltype_hasname(arg))
+		if (!draw_ops_has_name(arg))
 			err = -EINVAL;
-		axis_curve_type = ltype_name2type(arg);
+		axis_curve_type = draw_ops_name2type(arg);
 		break;
 	case ARG_WIN_BORDER_TYPE:
 		if (!strcmp(arg, "utf8")) {
@@ -234,9 +241,9 @@ static error_t parse_arg(int opt, char *arg, struct argp_state *state)
 		}
 		break;
 	case 'C':
-		if (!lcolor_hasname(arg))
+		if (!data_color_hasname(arg))
 			err = -EINVAL;
-		err = err ?: enqueue_lcolor(lcolor_name2num(arg));
+		err = err ?: enqueue_data_color(data_color_name2num(arg));
 		break;
 	case 'x':
 		xlabel = arg;
@@ -252,16 +259,16 @@ static error_t parse_arg(int opt, char *arg, struct argp_state *state)
 		}
 		break;
 	case ARG_LOGARITHMIC:
-		curve_type = CURVE_TYPE_LOGARITHMIC;
+		math_trans = MATH_TRANS_LOGARITHMIC;
 		break;
 	case ARG_LOGARITHMIC10:
-		curve_type = CURVE_TYPE_LOGARITHMIC10;
+		math_trans = MATH_TRANS_LOGARITHMIC10;
 		break;
 	case ARG_EXPONENTIAL:
-		curve_type = CURVE_TYPE_EXPONENTIAL;
+		math_trans = MATH_TRANS_EXPONENTIAL;
 		break;
 	case ARG_DELTA:
-		curve_type = CURVE_TYPE_DELTA;
+		math_trans = MATH_TRANS_DELTA;
 		break;
 	case ARG_ENABLE_STACKED_LINE_CHART:
 		enable_stacked_line_chart = true;
@@ -269,12 +276,15 @@ static error_t parse_arg(int opt, char *arg, struct argp_state *state)
 	case ARG_VERTICAL_PLOTTING:
 		vertical_plotting = true;
 		break;
-	case ARG_LINE_TYPES:
-		ltype_print_names(stdout);
+	case ARG_BLACK_BACKGROUND:
+		black_background = true;
+		break;
+	case ARG_DRAW_OPS_PRINT:
+		draw_ops_print_names(stdout);
 		exit(EXIT_SUCCESS);
 		break;
-	case ARG_LINE_COLORS:
-		lcolor_print_names(stdout);
+	case ARG_COLORS:
+		data_color_print_names(stdout);
 		exit(EXIT_SUCCESS);
 		break;
 	case ARG_X_AXIS_INDEX:
@@ -340,7 +350,7 @@ static int update_data_and_check_interval(struct plot *p)
 		last_plot_usecs = usecs() - interval_nsecs;
 
 	if ((usecs() - last_plot_usecs) * 1000UL >= interval_nsecs) {
-		plot_update_data(&plot);
+		plot_update_lines(&plot);
 		last_plot_usecs = usecs();
 		return 0;
 	}
@@ -556,9 +566,29 @@ static int stdinfd_handler(long fd, void *arg)
 	memset(stdin_buffer, 0, stdin_buffer_size);
 	ssize_t cnt = read(fd, stdin_buffer, stdin_buffer_size);
 	if (cnt > 0) {
+		update_data_and_check_interval(plot);
 		a->redraw = true;
+	} else if (cnt == 0) { /* EOF */
+		/**
+		 * When running `echo 1 | ./plotcake`, the write end of the pipe
+		 * is closed, causing `stdin` (file descriptor 0) to reach an
+		 * EOF state. In Linux, `epoll` will continuously report
+		 * `EPOLLHUP` (often accompanied by `EPOLLIN`) for the pipe.
+		 * Since `EPOLLHUP` is level-triggered and does not require
+		 * explicit registration, `epoll_wait` will return immediately
+		 * as long as the file descriptor remains in the `epoll` set.
+		 * Consequently, `read` returns 0, the loop continues, and the
+		 * CPU usage spikes to 100%.
+		 *
+		 * Fix: The key is that whenever `read` returns 0 (EOF) or an
+		 * unrecoverable error, we must remove the file descriptor from
+		 * the `epoll` set using `EPOLL_CTL_DEL` and stop monitoring it.
+		 */
+		plotcake_poll_del_fd(fd);
+	} else {
+		pc_warning("read=%ld from stdin %d failed, '%s'\n", cnt,
+			   (int)fd, strerror(errno));
 	}
-	update_data_and_check_interval(plot);
 	return 0;
 }
 
@@ -578,6 +608,7 @@ int main(int argc, char *argv[])
 
 	epollfd = epoll_create(1);
 
+	init_syslog();
 	keyboard_init(&keyboard);
 	err = plot_init(&plot, &keyboard, file, verbose, x_type,
 			axis_curve_type, win_border_type);
@@ -678,10 +709,10 @@ int main(int argc, char *argv[])
 	keypad(plot.win, TRUE);
 	nodelay(plot.win, TRUE);
 
-	init_flavor(true);
+	init_flavor(!black_background);
 
-	plot.curve_type = curve_type;
-	plot.enable_stacked_line_chart = enable_stacked_line_chart;
+	plot.math_trans = math_trans;
+	set_stacked_line_chart(&plot, enable_stacked_line_chart);
 	plot.vertical_plotting = vertical_plotting;
 
 	if (stdinfd == -1) {
@@ -709,8 +740,8 @@ int main(int argc, char *argv[])
 
 	/* Read from 'file' instead of line group */
 	if (!file) {
-		plot_create_lines(&plot);
-		plot_update_data(&plot);
+		plot_create_lines(&plot.__line);
+		plot_update_lines(&plot);
 	}
 	plot_update_size(&plot, true);
 	plot_redraw(&plot);
@@ -750,6 +781,10 @@ end:
 		close(keyfd);
 	close(sig_rd_fd);
 	close(sig_wr_fd);
+	close(epollfd);
+
+	close_syslog();
+
 	endwin();
 
 	if (file)
@@ -758,6 +793,12 @@ end:
 	if (verbose) {
 		struct plot *_p = &plot;
 		fprintf(stderr, PLOT_INF0_FMT "\n", PLOT_INF0_ARG(_p));
+		if (_p->plot_type == PLOT_TYPE_LINE) {
+			fprintf(stderr, __LINE_INF0_FMT "\n",
+				__LINE_INF0_ARG(_p));
+		} else {
+			/* TODO: add scatter */
+		}
 		fprintf(stderr, KEYBOARD_INF0_FMT "\n",
 			KEYBOARD_INF0_ARG(_p->kb));
 	}

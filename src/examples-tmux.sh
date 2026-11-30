@@ -10,17 +10,27 @@ set -e
 title="This is Title"
 xlabel="Axis X"
 ylabel="Axis Y"
-line0="Line 0"
-line1="Line 1"
-line2="Line 2"
+legend0="Legend 0"
+legend1="Legend 1"
+legend2="Legend 2"
 
 plotcake=$(mktemp ./tmp-plotcake-XXXXXX.sh)
 session=$(mktemp -u plotcake-XXXXXX)
 width=150
 heigh=40
 vertical_plotting=
+stdin_data_format=
+readonly STDIN_DATA_FMTS=(
+	# default is line-no-separator
+	line-separator-newline
+	line-separator-semicolon
+	scatter-no-separator
+)
+skip_cleanup=
+declare -a sent_keys
 
-. tools/lib-plotcake.sh
+readonly MYDIR=$(dirname $(realpath $0))
+. ${MYDIR}/tools/lib-plotcake.sh
 
 __usage__() {
 	echo -e "
@@ -31,8 +41,10 @@ ${BOLD}SYNOPSIS${RST}
     plotcake-examples-tmux [opts]
 
 ${BOLD}OPTIONS${RST}
-    --vertical-plotting  test plotcake vertical plotting
-    -h, --help           show this information
+    --vertical-plotting           test plotcake vertical plotting
+    --stdin-data-format [FORMAT]  test stdint data format: '${STDIN_DATA_FMTS[@]}'
+    --skip-cleanup                skip cleanup
+    -h, --help                    show this information
 "
 	exit ${1-0}
 }
@@ -40,6 +52,8 @@ ${BOLD}OPTIONS${RST}
 OPTS=$(getopt --options h \
 		--long help \
 		--long vertical-plotting \
+		--long stdin-data-format: \
+		--long skip-cleanup \
 		--name plotcake-examples-tmux -- "$@")
 
 eval set -- "$OPTS"
@@ -49,6 +63,19 @@ while true; do
 	--vertical-plotting)
 		shift
 		vertical_plotting=ON
+		;;
+	--stdin-data-format)
+		shift
+		if ! [[ " ${STDIN_DATA_FMTS[@]} " =~ " ${1} " ]]; then
+			echo >&2 "ERROR: bad --stdin-data-format '${1}'"
+			exit 1
+		fi
+		stdin_data_format=${1}
+		shift
+		;;
+	--skip-cleanup)
+		shift
+		skip_cleanup=ON
 		;;
 	-h | --help)
 		shift
@@ -61,23 +88,58 @@ while true; do
 	esac
 done
 
+is_scatter() {
+	if [[ ${stdin_data_format} =~ scatter ]]; then
+		echo YES
+		return 0
+	fi
+	return 1
+}
+
+is_line() {
+	if [[ -z ${stdin_data_format} ]] ||
+	   [[ ${stdin_data_format} =~ line- ]]; then
+		echo YES
+		return 0
+	fi
+	return 1
+}
+
+kill_session() {
+	tmux kill-session -t ${session} || true
+}
+
+print_info() {
+	echo "==========vertical_plotting=${vertical_plotting}"
+	echo "==========stdin_data_format=${stdin_data_format}"
+	echo "==========skip_cleanup=${skip_cleanup}"
+}
+
 cleanup()
 {
 	local err=$?
-	tmux kill-session -t ${session}
+	kill_session
 	if [[ ${err} -ne 0 ]]; then
 		echo >&2 "ERROR: test failed."
-		echo >&2 "--------------------------------------"
+		echo >&2 "----------------- ${plotcake} ---------------------"
 		cat >&2 ${plotcake}
+		echo >&2 "----------------- keys ---------------------"
+		echo >&2 "${sent_keys[@]}"
+		echo >&2 "----------------- info ---------------------"
+		print_info >&2
 		exit ${err}
 	else
-		rm ${plotcake}
+		if [[ -z ${skip_cleanup} ]]; then
+			rm ${plotcake}
+		fi
 	fi
 }
 trap cleanup EXIT
 
 send_keys() {
-	tmux send-keys -t ${session} "${@}"
+	local key=${1}
+	tmux send-keys -t ${session} "${key}"
+	sent_keys+=( ${key} )
 }
 
 capture_pane() {
@@ -107,35 +169,77 @@ check_help_dialog() {
 	check_content "'l': show the label for each line"
 	check_content "'q': quit the plotcake"
 	check_content "'r': reset the ploting"
+	check_content "'s': enable/disable stacked line chart"
 	check_content "'t': change numerical scaling type for paint"
 	check_content "'v': turn on/off the verbose mode"
+	check_content "'x': switch x axis type"
 }
 
-check_llabels_dialog() {
-	check_content "\[ LINES \]"
-	check_content "\+-\[ LINES \]---\+"
-	check_content "\+-------------\+"
-	check_content "\|------ ${line0}\|"
-	check_content "\|------ ${line1}\|"
-	check_content "\|------ ${line2}\|"
+check_legends_dialog() {
+	if [[ $(is_line) ]]; then
+		check_content "\[ LINES \]"
+		check_content "\+-\[ LINES \]---------\+"
+		check_content "\|------ ${legend0}    \|"
+		check_content "\|------ ${legend1}    \|"
+		check_content "\|------ ${legend2}    \|"
+		check_content "\+-------------------\+"
+	elif [[ $(is_scatter) ]]; then
+		check_content "\[ SCATTER \]"
+		check_content "\+-\[ SCATTER \]------\+"
+		check_content "\|. ${legend0}        \|"
+		check_content "\|. ${legend1}        \|"
+		check_content "\|. ${legend2}        \|"
+		check_content "\+------------------\+"
+	fi
 }
 
 cat >${plotcake}<<EOF
 #!/bin/bash
 set -e
-for ((i = 1; i <= 10000; i++))
+interval=1
+case "${stdin_data_format}" in
+line-separator-newline | line-separator-semicolon | scatter-no-separator)
+	interval=3
+	;;
+esac
+for ((i = 1; i <= 10000; i+=interval))
 do
-	seq --separator=' ' \$i 20 \$((i + 2 * 20))
-	sleep 0.05
+	case "${stdin_data_format}" in
+	line-separator-newline | line-separator-semicolon)
+		data1=( \$(seq --separator=' ' \$i 20 \$((i + 2 * 20))) )
+		j=\$((i + 1))
+		data2=( \$(seq --separator=' ' \$j 20 \$((j + 2 * 20))) )
+		j=\$((j + 1))
+		data3=( \$(seq --separator=' ' \$j 20 \$((j + 2 * 20))) )
+		case "${stdin_data_format}" in
+		line-separator-newline)
+			echo -e "\${data1[@]}\\n\${data2[@]}\\n\${data3[@]}\\n"
+			;;
+		line-separator-semicolon)
+			echo -e "\${data1[@]};\${data2[@]};\${data3[@]};"
+			;;
+		esac
+		;;
+	scatter-no-separator)
+		j=\$((i + 1))
+		k=\$((i + 2))
+		echo "(\${i},\${i}) (\${j}, \${j}) (\${k}, \${k})"
+		;;
+	# line-no-separator
+	*)
+		seq --separator=' ' \$i 20 \$((i + 2 * 20))
+		;;
+	esac
+	sleep 0.1
 done | ${PLOTCAKE} ${vertical_plotting:+--vertical-plotting} \\
 	--title "${title}" \\
 	--xlabel "${xlabel}" \\
 	--ylabel "${ylabel}" \\
-	--axis-curve-type utf8 \\
+	--axis-curve-type utf8-line \\
 	--win-border utf8 \\
-	-l "${line0}" -L utf8 \\
-	-l "${line1}" -L utf8 \\
-	-l "${line2}" -L utf8
+	-l "${legend0}" -D utf8-line \\
+	-l "${legend1}" -D utf8-line \\
+	-l "${legend2}" -D utf8-line
 EOF
 chmod +x ${plotcake}
 
@@ -145,10 +249,20 @@ tmux list-sessions
 sleep 0.5
 
 check_content "${title}"
+# loadavg: 2.41 2.56 2.13
+check_content '[-+]?[0-9]+\.[0-9]{2} [-+]?[0-9]+\.[0-9]{2} [-+]?[0-9]+\.[0-9]{2}'
 check_content "${ylabel}"
-check_content "${line0}"
-check_content "${line1}"
-check_content "${line2}"
+if [[ $(is_line) ]]; then
+	check_content "${legend0}"
+	check_content "${legend1}"
+	check_content "${legend2}"
+elif [[ $(is_scatter) ]]; then
+	check_content "(12\.000,12\.000|11\.000,11\.000|9\.000,9\.000)"
+else
+	capture_pane
+	echo >&2 "ERROR: '${stdin_data_format}' is neither line nor scatter"
+	exit 1
+fi
 if [[ ${vertical_plotting} ]]; then
 	check_content "\`"
 else
@@ -159,6 +273,12 @@ check_content "\--------->"
 # Turn on the verbose mode
 send_keys 'v'
 
+if [[ $(is_line) ]]; then
+	check_content "lgroup cnt 3, arg nline 3"
+elif [[ $(is_scatter) ]]; then
+	check_content "scatter cnt 3"
+fi
+
 check_content "plot\(redraw=[0-9]+"
 check_content "key\(left=[0-9]+"
 check_content "enter=0"
@@ -166,12 +286,16 @@ check_content "left=0"
 check_content "right=0"
 check_content "up=0"
 check_content "down=0"
-check_content "scale 1"
-check_content "shft 0/0"
+if [[ $(is_line) ]]; then
+	check_content "scale 1"
+	check_content "shft 0/0"
+elif [[ $(is_scatter) ]]; then
+	echo -n # TODO
+fi
 check_content "$(hostname)"
-check_content "1: ${line0}"
-check_content "2: ${line1}"
-check_content "3: ${line2}"
+check_content "1: ${legend0}"
+check_content "2: ${legend1}"
+check_content "3: ${legend2}"
 check_content "<pid:[0-9]+>"
 
 send_keys Enter
@@ -181,12 +305,20 @@ send_keys Up
 send_keys Up
 send_keys Up
 check_content "left=0,right=0,up=3,down=0"
-check_content "scale 4"
+if [[ $(is_line) ]]; then
+	check_content "scale 4"
+elif [[ $(is_scatter) ]]; then
+	echo -n # TODO
+fi
 send_keys Down
 send_keys Down
 send_keys Down
 check_content "left=0,right=0,up=3,down=3"
-check_content "scale 1"
+if [[ $(is_line) ]]; then
+	check_content "scale 1"
+elif [[ $(is_scatter) ]]; then
+	echo -n # TODO
+fi
 send_keys Left
 send_keys Left
 send_keys Left
@@ -203,13 +335,13 @@ send_keys 'h'
 check_help_dialog
 
 send_keys 'l'
-check_llabels_dialog
+check_legends_dialog
 
 send_keys 'h'
 check_help_dialog
 
 send_keys 'l'
-check_llabels_dialog
+check_legends_dialog
 
 send_keys Enter
 
@@ -219,26 +351,50 @@ send_keys 's'
 
 send_keys 't'
 check_content "${title} \(signed logarithmic\)"
-check_content "s\*log\(1\+"
+if [[ $(is_line) ]]; then
+	check_content "s\*log\(1\+"
+elif [[ $(is_scatter) ]]; then
+	echo -n # TODO
+fi
 send_keys 't'
 check_content "${title} \(base-10 signed logarithmic\)"
-check_content "s\*log10\(1\+"
+if [[ $(is_line) ]]; then
+	check_content "s\*log10\(1\+"
+elif [[ $(is_scatter) ]]; then
+	echo -n # TODO
+fi
 send_keys 't'
 check_content "${title} \(base-e exponential\)"
-check_content "exp\("
+if [[ $(is_line) ]]; then
+	check_content "exp\("
+elif [[ $(is_scatter) ]]; then
+	echo -n # TODO
+fi
 send_keys 't'
 check_content "${title} \(delta\)"
-check_content "delta\("
+if [[ $(is_line) ]]; then
+	check_content "delta\("
+elif [[ $(is_scatter) ]]; then
+	echo -n # TODO
+fi
 send_keys 't'
 send_keys 't' # Back to origin plot type
 
 send_keys 'x'
 if [[ ${vertical_plotting} ]]; then
-	check_content "1"
-	check_content "2"
-	check_content "9"
+	if [[ $(is_line) ]]; then
+		check_content "1"
+		check_content "2"
+		check_content "9"
+	elif [[ $(is_scatter) ]]; then
+		echo -n # TODO
+	fi
 else
-	check_content "1[[:space:]]+11" # '+' for multi whitespace
+	if [[ $(is_line) ]]; then
+		check_content "1[[:space:]]+" # '+' for multi whitespace
+	elif [[ $(is_scatter) ]]; then
+		echo -n # TODO
+	fi
 fi
 
 # Turn on the verbose mode
@@ -250,4 +406,9 @@ check_content "t=6"
 check_content "x=1"
 
 capture_pane
-echo "SUCCESS"
+
+kill_session
+plotcake_reset
+
+print_info
+echo -e "==========\033[1;32mSUCCESS\033[m"

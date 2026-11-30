@@ -11,85 +11,106 @@
 #include "value.h"
 #include "lgroup.h"
 #include "axis.h"
+#include "draw.h"
 
 struct plot;
-struct ltype_ops;
-
-enum ltype_enum {
-	LINE_TYPE_DEFAULT = 0,
-	LINE_TYPE_BOLD_UNICODE = LINE_TYPE_DEFAULT,
-	LINE_TYPE_BOLD_UNICODE_DASHED,
-	LINE_TYPE_BOLDBOLD_UNICODE,
-	LINE_TYPE_THIN_UNICODE,
-	LINE_TYPE_THIN_UNICODE_DASHED,
-	LINE_TYPE_AREA_CHART_UNICODE,
-	LINE_TYPE_UTF8,
-	LINE_TYPE_HEART_UNICODE,
-	LINE_TYPE_MAX,
-};
+struct draw_operations;
 
 struct line {
 	char name[64];
 	/* The line ID is unique only within the lgroup. */
 	int id;
 	int color; /* C_RED, ... */
-	struct value *head, *tail, *max, *min;
+	struct ln_value *head, *tail, *max, *min;
+	/**
+	 * If the line contains a lot of values, then for_each_value() will
+	 * undoubtedly waste a lot of computing power. We just use a array
+	 * to store all ln_value pointer to support fast search.
+	 */
+	struct ln_value **values_arr;
 	long count; /* number of value */
+	long values_arr_cap; /* capability of *values_arr[] */
 	struct line *next; /* maybe line in group */
 	struct lgroup *lg; /* belongs to */
-	const struct ltype_ops *ops;
-	struct x_axis_range x_range;
+	const struct draw_operations *ops;
+	struct ln_x_range x_range;
 };
 
-struct ltype_ops {
-	const char name[64];
-	void (*horizon)(const struct plot *p, WINDOW *win, int y, int x, int n);
-	void (*vertical)(const struct plot *p, WINDOW *win, int y, int x,
-			 int n);
-	/* upper left corner */
-	void (*ulcorner)(const struct plot *p, WINDOW *win, int y, int x);
-	/* lower left corner */
-	void (*llcorner)(const struct plot *p, WINDOW *win, int y, int x);
-	/* upper right corner */
-	void (*urcorner)(const struct plot *p, WINDOW *win, int y, int x);
-	/* lower right corner */
-	void (*lrcorner)(const struct plot *p, WINDOW *win, int y, int x);
-	/* up arrow */
-	void (*uarrow)(const struct plot *p, WINDOW *win, int y, int x);
-	/* down arrow */
-	void (*darrow)(const struct plot *p, WINDOW *win, int y, int x);
-	/* right arrow */
-	void (*rarrow)(const struct plot *p, WINDOW *win, int y, int x);
+/* PLOT_TYPE_LINE */
+struct line_plotting {
+	struct lgroup *lghead, *lgtail;
+	int lgcount;
+
+	/**
+	 * A stacked line chart shows how multiple series
+	 * cumulatively add up to a total over time, emphasizing
+	 * the overall trend and composition rather than each
+	 * series’ absolute values.
+	 *
+	 *  Origin Line Chart           Stacked Line Chart
+	 * ^                           ^
+	 * |                           |           +-- line2
+	 * |                           |           |
+	 * |                           |  +--------+
+	 * |                           |  |
+	 * |           +-- line2       |  |
+	 * |           |               |  |
+	 * |  +--------+               |--+
+	 * |  |                        |
+	 * |--+----------- line1       |--------------- line1
+	 * |  |                        |
+	 * |--+                        |
+	 * +--------------> 0          +---------------> 0
+	 *
+	 * Not support curve type MATH_TRANS_DELTA.
+	 */
+	bool enable_stacked_line_chart;
+
+	enum ln_x_type x_type;
+
+	/**
+	 * The scaling factor for the drawing. The default value is 1, which
+	 * means no scaling. It only supports zoomed-out display, similar to
+	 * viewing "Global Routes" in map software.
+	 */
+	int ln_x_scale;
+	/**
+	 * As the amount of data increases, we may need to view historical data.
+	 * @x_shift_left records the number of points moved to the left, and
+	 * this number of points will be scaled by @ln_x_scale.
+	 */
+	unsigned long x_shift_left;
+
+#ifdef DEBUG
+#define __LINE_DBG0_X_FMT ", %s:%d"
+#define __LINE_DBG0_X_ARG(p) , ln_x_type_str(p->__line.x_type), p->__line.x_type
+#else
+#define __LINE_DBG0_X_FMT
+#define __LINE_DBG0_X_ARG(p)
+#endif
+#define __LINE_INF0_FMT "line(scale %d, shft %ld/%ld" __LINE_DBG0_X_FMT ")"
+#define __LINE_INF0_ARG(p)                            \
+	p->__line.ln_x_scale, p->__line.x_shift_left, \
+		plot_ln_shift(p) __LINE_DBG0_X_ARG(p)
 };
 
-#define for_each_value(l, iter)                                     \
-	for (struct value *iter = ((struct line *)(l))->head; iter; \
+#define for_each_value(l, iter)                                        \
+	for (struct ln_value *iter = ((struct line *)(l))->head; iter; \
 	     iter = iter->next)
 
-int ltype_print_names(FILE *fp);
-bool ltype_hasname(const char *name);
-enum ltype_enum ltype_name2type(const char *name);
-const struct ltype_ops *ltype_type2ops(enum ltype_enum t);
-const struct ltype_ops *ltype_name2ops(const char *name);
-const char *ltype_type2name(enum ltype_enum t);
+#define fast_for_each_value(l, iter, start, end, interval)                    \
+	for (int ___i = start, ___e = end;                                    \
+	     ___i >= 0 && ___i < ___e && ___i < l->count; ___i += interval)   \
+		for (struct ln_value *v = l->values_arr[___i], **_once_ = &v; \
+		     _once_; _once_ = NULL)
 
-int enqueue_ltype(enum ltype_enum t);
-enum ltype_enum dequeue_ltype(void);
-int get_nr_ltypes(void);
+#define for_each_lgroup(lplt, iter)                                          \
+	for (struct lgroup *iter = ((struct line_plotting *)(lplt))->lghead; \
+	     iter; iter = iter->next)
 
-int enqueue_llabel(const char *name);
-const char *dequeue_llabel(void);
+struct lgroup *plot_lgroup(const struct line_plotting *p, int idx);
 
-int enqueue_lcolor(enum lcolor_enum c);
-enum lcolor_enum dequeue_lcolor(void);
-int get_nr_lcolors(void);
-int lcolor_print_names(FILE *fp);
-enum lcolor_enum lcolor_name2num(const char *name);
-bool lcolor_hasname(const char *name);
-enum lcolor_enum nextlcolor(enum lcolor_enum c);
-
-void line_add_value(struct line *l, double v, long limit,
-		    struct x_axis_value *x);
+void line_add_value(struct line *l, double v, struct ln_x_value *x);
 double line_range_avg(struct line *l, int start, int len);
 double line_range_max(struct line *l, int start, int interval, int len);
 double line_range_min(struct line *l, int start, int interval, int len);
@@ -98,7 +119,8 @@ double line_range_delta_min(struct line *l, int start, int interval, int len);
 
 struct line *new_line(struct lgroup *lg, const char *name, int color);
 struct line *new_line_ops(struct lgroup *lg, const char *name, int color,
-			  const struct ltype_ops *ops);
+			  const struct draw_operations *ops);
+void free_line(struct line *ln);
 
 static inline void set_line_name(struct line *ln, const char *name)
 {
@@ -107,3 +129,14 @@ static inline void set_line_name(struct line *ln, const char *name)
 		return;
 	snprintf(ln->name, sizeof(ln->name) - 1, "%s", name);
 }
+
+int paint_x0_line(const struct plot *p, double min, double max);
+int paint_y0_line(const struct plot *p, double min, double max);
+
+void __paint_line(struct plot *p, const struct lgroup *lg,
+		  const struct line *ln, int start, int len, int shift,
+		  double max, double min, double *stacked_line,
+		  bool first_line);
+
+void __paint_debug_ln_label(const struct lgroup *lg, int y, int x);
+int plot_create_lines(struct line_plotting *p);
