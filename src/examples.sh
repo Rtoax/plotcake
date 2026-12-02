@@ -78,11 +78,6 @@ sigint() {
 }
 trap sigint INT
 
-error() {
-	echo >&2 "ERROR: ${@}"
-	exit 1
-}
-
 _eval() {
 	echo -e "[${USER}]\033[1;33m$ ${@}\033[m" | tee --append ${LOG}
 	eval "${@}"
@@ -91,12 +86,16 @@ _eval() {
 
 # $1: type: none rand
 #     - none: 1 2 3 4 ...
-#     - rand: R1 R2 R3 R4 ...
+#     - rand: RANDOM1 RANDOM2 ...
+#     - point: (x1,y1) (x2,y2) ...
 # $2: num
-_seq() {
+# $3: x value, only for $1=point
+gen_seq() {
 	local TYPE=$1
 	shift
 	local NUM=$1
+	shift
+	local X=$1
 	shift
 	case $TYPE in
 	rand)
@@ -106,6 +105,16 @@ _seq() {
 			printf "$RANDOM "
 		done
 		echo
+		;;
+	point)
+		local y
+		local ys=( $(seq 1 1 ${NUM}) )
+		local output=""
+		for y in ${ys[@]}
+		do
+			output+="(${X},${y}) "
+		done
+		echo "${output}"
 		;;
 	none | *)
 		seq --separator=' ' 1 1 ${NUM}
@@ -118,41 +127,59 @@ run() {
 	plotcake_reset
 }
 
+# Test stdin lines
 # $1: line number
-# $2: seq type, see _seq()'s type param
-__stdin() {
+# $2: seq type, see gen_seq()'s type param
+__stdin_ln() {
 	local NUM=$1
 	shift
 	local SEQ_TYPE=$1
 	shift
-	while _seq ${SEQ_TYPE} ${NUM}; do
+	while gen_seq ${SEQ_TYPE} ${NUM}; do
 		sleep ${Interval}
-	done | _eval ${PLOTCAKE} ${args[@]} -o stdin "${@}"
+	done | _eval ${PLOTCAKE} ${args[@]} -o stdin-ln "${@}"
 	plotcake_reset
 }
-stdin() {
-	__stdin ${#DRAW_OPS_TYPES[@]} none "${@}"
-	__stdin ${#LINE_COLORS[@]} none "${@}"
+stdin_ln() {
+	__stdin_ln ${#DRAW_OPS_TYPES[@]} none "${@}"
+	__stdin_ln ${#LINE_COLORS[@]} none "${@}"
+}
+
+# Test stdin scatters
+# $1: scatter line number
+# $2: seq type, see gen_seq()'s type param
+__stdin_scatter() {
+	local NUM=$1
+	shift
+	local SEQ_TYPE=$1
+	shift
+	local x=0
+	while gen_seq ${SEQ_TYPE} ${NUM} ${x}; do
+		x=$((x + 1))
+		sleep ${Interval}
+	done | _eval ${PLOTCAKE} ${args[@]} -o stdin-sc "${@}"
+	plotcake_reset
+}
+stdin_sc() {
+	__stdin_scatter ${#DRAW_OPS_TYPES[@]} point "${@}"
+	__stdin_scatter ${#LINE_COLORS[@]} point "${@}"
 }
 
 # __main__
 rm -f ${LOG}
 
-if [[ " ${DRAW_OPS_TYPES[@]} " != " ${DRAW_OPS_TYPES_CONST[@]} " ]]; then
-	error "line types not match!"
-fi
-
-if [[ " ${LINE_COLORS[@]} " != " ${LINE_COLORS_CONST[@]} " ]]; then
-	error "line color not match!"
-fi
-
+################################################################################
+# Test non-stdin
 run -? --help
+run -V --version
 run --usage
 run --colors
 run --draws
-run -V --version
 run -M --ram
-run --title TITLE --xlabel XLABEL --ylabel YLABEL -C red -C red
+run -T "\'Title Short\'" --title "\'Title Long\'" --xlabel XLABEL --ylabel YLABEL \
+	-C red -C red
+run -l "'Load 1'" -l "'Load 5'" -l "'Load 15'"
+run --legend "'Load 1'" --legend "'Load 5'" --legend "'Load 15'"
 
 output="multi-words-label"
 title="Multiple Words Title"
@@ -183,6 +210,10 @@ AXIS_CURVE_NOT_SUPPORT_TYPES=(
 		unicode-white-small-square-dot
 		unicode-square-dot
 		unicode-white-square-dot
+		unicode-triangle-dot
+		unicode-white-triangle-dot
+		unicode-small-triangle-dot
+		unicode-white-small-triangle-dot
 		utf8-dot
 )
 for axis in ${DRAW_OPS_TYPES[@]}
@@ -216,32 +247,42 @@ run --enable-stacked-line-chart
 run --vertical-plotting
 run --black-background
 
-stdin -V --version
-stdin --usage
-stdin -? --help
-stdin --title 'test title' --xlabel XLABEL --ylabel YLABEL -C red -C red
-stdin ${DRAW_OPS_TYPES_ARGS[@]} ${LINE_COLORS_ARGS[@]}
-stdin --logarithmic
-stdin --logarithmic10
-stdin --exponential
-stdin --delta
-stdin --stdin-buffer-size 1024
-stdin --enable-stacked-line-chart
-stdin --vertical-plotting
-stdin --black-background
+################################################################################
+# Test stdin line
+stdin_ln -V --version
+stdin_ln --usage
+stdin_ln -? --help
+stdin_ln --title 'test title' --xlabel XLABEL --ylabel YLABEL -C red -C red
+stdin_ln ${DRAW_OPS_TYPES_ARGS[@]} ${LINE_COLORS_ARGS[@]}
+stdin_ln --logarithmic
+stdin_ln --logarithmic10
+stdin_ln --exponential
+stdin_ln --delta
+stdin_ln --stdin-buffer-size 1024
+stdin_ln --enable-stacked-line-chart
+stdin_ln --vertical-plotting
+stdin_ln --black-background
 
 while true; do
 	for i in 2 4 1 4 6 1 9 1 2 3 4 5; do
 		seq --separator=' ' 1 1 $i
 		sleep ${Interval}
 	done
-done | ${PLOTCAKE} -o stdin ${args[@]}
+done | ${PLOTCAKE} -o stdin_ln ${args[@]}
 # Test file load for each stdin test from above test
-run -f stdin.txt
+run -f stdin_ln.txt
 if [[ ${SUPPORT_JSON} ]]; then
-	run -f stdin.json
+	run -f stdin_ln.json
 fi
 
+################################################################################
+# Test stdin scatter
+stdin_sc
+stdin_sc --stdin-buffer-size 1024
+stdin_sc --vertical-plotting
+
+################################################################################
+# Exiting
 echo "SUPPORT_JSON=${SUPPORT_JSON}"
 plotcake_reset
 echo "Byebye"

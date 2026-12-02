@@ -2,7 +2,7 @@
 /* Copyright (C) 2026 Rong Tao. All rights reserved. */
 #pragma once
 
-#define MY_VERSION "v1.14.9"
+#define MY_VERSION "v1.14.34"
 #define GIT_REPO "github.com/rtoax/plotcake"
 
 #define KEY_HELP_h "'h': show the help info"
@@ -22,6 +22,7 @@
 #define EXPIRED_USECS_SHIFT 60000000UL /* 60s, key left, right */
 #define EXPIRED_USECS_HELP 1000000UL /* 1s, key h */
 #define EXPIRED_USECS_LEGEND 1000000UL /* 1s, key l */
+#define EXPIRED_USECS_WARNING 3000000UL /* 3s, warning dialog */
 
 #define ANSI_RED "\033[1;31m"
 #define ANSI_GREEN "\033[1;32m"
@@ -155,6 +156,15 @@
 
 #define U25B2_AW L"\u25B2" /* "▲" BLACK UP-POINTING TRIANGLE */
 #define U25B2_A "\xE2\x96\xB2"
+
+#define U25B3_AW L"\u25B3" /* "△" WHITE UP-POINTING TRIANGLE */
+#define U25B3_A "\xE2\x96\xB3"
+
+#define U25B4_AW L"\u25B4" /* "▴" BLACK UP-POINTING SMALL TRIANGLE */
+#define U25B4_A "\xE2\x96\xB4"
+
+#define U25B5_AW L"\u25B5" /* "▵" WHITE UP-POINTING SMALL TRIANGLE */
+#define U25B5_A "\xE2\x96\xB5"
 
 #define U25BA_AW L"\u25BA" /* "►" BLACK RIGHT-POINTING POINTER */
 #define U25BA_A "\xE2\x96\xBA"

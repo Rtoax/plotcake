@@ -28,7 +28,9 @@ struct plot {
 	char label_x[64];
 	char label_y[64];
 
-	bool debug;
+	bool debug, switch_debug;
+	bool show_loads;
+	bool show_footer;
 
 	/* Current terminal size */
 	int horizontal, vertical;
@@ -120,9 +122,13 @@ struct plot {
 
 	WINDOW *win; /* equal to stdscr */
 
-	struct dialog help, legends;
+	struct dialog help, legends, warning;
 	int help_timerfd, legends_timerfd;
 	int shift_timerfd;
+	int warn_timerfd;
+
+	struct warn_log_st *warn_logs;
+	int warn_num;
 
 	/**
 	 * We can use the dialog object to retrieve the timestamp of its last
@@ -212,7 +218,7 @@ static inline int set_plot_axis_curve_type(struct plot *p,
 		p->axis_curve_type = d;
 		break;
 	default:
-		fprintf(stderr, "plot not support '%s'\n",
+		fprintf(stderr, "plot axis not support '%s'\n",
 			draw_ops_type2name(d));
 		return -EINVAL;
 	}
@@ -225,13 +231,24 @@ static inline bool plot_axis_curve_type_empty(const struct plot *p)
 }
 
 int plot_init(struct plot *p, struct keyboard *kb, const char *file, bool debug,
-	      enum ln_x_type x_type, enum draw_ops_type_enum axis,
-	      enum win_border_type win_border);
+	      bool show_loads, bool show_footer, enum ln_x_type x_type,
+	      enum draw_ops_type_enum axis, enum win_border_type win_border);
 int plot_destroy(struct plot *p);
 unsigned long plot_mem_size(const struct plot *p);
 
-#define plot_warning(p, fmt...) __plot_warning(p, fmt)
-void __plot_warning(const struct plot *p, char *fmt, ...);
+__printf(3, 4) void __plot_warning(int level, struct plot *p, char *fmt, ...);
+#ifdef DEBUG
+#define plot_debug(p, fmt...) __plot_warning(LOG_DEBUG, p, fmt)
+#else
+#define plot_debug(p, fmt...) \
+	do {                  \
+	} while (0)
+#endif
+#define plot_info(p, fmt...) __plot_warning(LOG_INFO, p, fmt)
+#define plot_notice(p, fmt...) __plot_notice(LOG_NOTICE, p, fmt)
+#define plot_warning(p, fmt...) __plot_warning(LOG_WARNING, p, fmt)
+
+void plot_free_warn_logs(struct plot *p);
 
 void plot_update_size(struct plot *p, bool init);
 

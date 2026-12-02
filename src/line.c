@@ -295,6 +295,28 @@ int paint_x0_line(const struct plot *p, double min, double max)
 }
 
 /**
+ * Painting a line
+ *
+ *       old                      new
+ * line: |------------------------|
+ *                                |
+ *                      |<-shift->| x_shift_left * ln_x_scale
+ *                      |
+ *       |--------------|           @ln_shift_count
+ *       |      |
+ * plot: |      |=======|           plotwidth * ln_x_scale
+ *       |      |
+ *       |      ^ start
+ *       |              ^ start + len
+ *       |
+ *       |^^^^^^ skip
+ *
+ * skip: The number of data points may be greater than the width of the plotting
+ *       area, so it is necessary to first skip the data points that exceed the
+ *       plotting area.
+ *
+ * see also paint_lgroup().
+ *
  * @start: start point of line.
  * @len: number of value to plot.
  * @max and @min is algorithm value, in the case of a logarithmic plot, 'max'
@@ -304,46 +326,24 @@ void __paint_line(struct plot *p, const struct lgroup *lg,
 		  const struct line *ln, int start, int len, int shift,
 		  double max, double min, double *stacked_line, bool first_line)
 {
-	int iv;
 	int prev_h = -1;
 	bool is_last_v = false;
 	chtype color = getflavor(ln->color);
 
 	const long ln_shift_count = ln->count - shift;
-	const int nvs = (ln_shift_count + p->__line.ln_x_scale - 1) /
-			p->__line.ln_x_scale;
+	const int nv_scale = (ln_shift_count + p->__line.ln_x_scale - 1) /
+			     p->__line.ln_x_scale;
 
 	int _start = start < 0 ? 0 : start;
-	iv = _start - 1;
-	fast_for_each_value(ln, v, _start, _start + len, p->__line.ln_x_scale)
-	{
-		iv++;
-		/**
-		 * The number of data points may be greater than the horizontal
-		 * size of the plotting area, so it is necessary to first skip
-		 * the data points that exceed the plotting area.
-		 *
-		 * line: |------------------------|
-		 *
-		 *                      <--shift--> x_shift_left * ln_x_scale
-		 *
-		 *       |--------------|           @ln_shift_count
-		 *       |      |
-		 * plot: |      |=======|           plotwidth * ln_x_scale
-		 *       |      |
-		 *       |      ^ start
-		 *       |              ^ start + len
-		 *       |
-		 *       ^^^^^^^ skip
-		 *
-		 * see also paint_lgroup().
-		 */
+	int _end = start + len;
 
+	fast_for_each_value(ln, v, _start, _end, p->__line.ln_x_scale)
+	{
 		/**
 		 * If plot MATH_TRANS_DELTA, the last value will be skipped,
 		 * then we need '>=' instead of '>'.
 		 */
-		if (iv >= start + len - p->__line.ln_x_scale - 1) {
+		if (iv >= _start + len - p->__line.ln_x_scale - 1) {
 			is_last_v = true;
 		}
 
@@ -374,11 +374,14 @@ void __paint_line(struct plot *p, const struct lgroup *lg,
 		} else {
 			plot_v = real_v;
 		}
-		int ivs =
+		int iv_scale =
 			(iv + p->__line.ln_x_scale - 1) / p->__line.ln_x_scale;
 
 		int h = get_plot_value_heigh(p, min, max, plot_v);
-		int w = p->plotwidth + p->bnd.left - (nvs - ivs);
+		int w = p->plotwidth + p->bnd.left - (nv_scale - iv_scale);
+		if (w <= p->bnd.left) {
+			continue;
+		}
 
 		attron(color);
 		if (p->vertical_plotting) {
@@ -397,11 +400,30 @@ void __paint_line(struct plot *p, const struct lgroup *lg,
 			attron(color);
 			if (prev_h > h) {
 				if (p->vertical_plotting) {
+					/**
+					 * +---------->
+					 * |
+					 * |     |
+					 * |   +-+
+					 * |   |
+					 * |
+					 * `
+					 */
 					ln->ops->lrcorner(p, p->win, w, prev_h);
 					ln->ops->ulcorner(p, p->win, w, h);
 					ln->ops->horizon(p, p->win, w, h + 1,
 							 prev_h - h - 1);
 				} else {
+					/**
+					 * ^
+					 * |  -+
+					 * |   |
+					 * |   +-
+					 * |
+					 * +--------->
+					 *
+					 * FIXME: why lrcorner and ulcorner?
+					 */
 					ln->ops->lrcorner(p, p->win, prev_h, w);
 					ln->ops->ulcorner(p, p->win, h, w);
 					ln->ops->vertical(p, p->win, h + 1, w,
@@ -409,12 +431,31 @@ void __paint_line(struct plot *p, const struct lgroup *lg,
 				}
 			} else if (h > prev_h) {
 				if (p->vertical_plotting) {
+					/**
+					 * +---------->
+					 * |
+					 * |   |
+					 * |   +-+
+					 * |     |
+					 * |
+					 * `
+					 */
 					ln->ops->llcorner(p, p->win, w, prev_h);
 					ln->ops->urcorner(p, p->win, w, h);
 					ln->ops->horizon(p, p->win, w,
 							 prev_h + 1,
 							 h - prev_h - 1);
 				} else {
+					/**
+					 * ^
+					 * |    +-
+					 * |    |
+					 * |   -+
+					 * |
+					 * +--------->
+					 *
+					 * FIXME: why urcorner and llcorner?
+					 */
 					ln->ops->urcorner(p, p->win, prev_h, w);
 					ln->ops->llcorner(p, p->win, h, w);
 					ln->ops->vertical(p, p->win, prev_h + 1,
@@ -431,7 +472,7 @@ void __paint_line(struct plot *p, const struct lgroup *lg,
 		}
 
 		/* set x axis */
-		if ((ivs - 1) % (p->vertical_plotting ? 1 : 10) == 0) {
+		if ((iv_scale - 1) % (p->vertical_plotting ? 1 : 10) == 0) {
 			int y, x, n = 0;
 			char buf[32];
 
@@ -457,9 +498,10 @@ void __paint_line(struct plot *p, const struct lgroup *lg,
 			mvprintw(y, x, "%s", buf);
 
 			/* vertical plotting need update bottom boundary size */
-			if (p->vertical_plotting &&
-			    p->bnd_prev_max.bottom < n) {
-				p->bnd_prev_max.bottom = n;
+			if (p->vertical_plotting) {
+				if (p->bnd_prev_max.bottom < n) {
+					p->bnd_prev_max.bottom = n;
+				}
 			}
 		}
 
@@ -489,8 +531,10 @@ void __paint_line(struct plot *p, const struct lgroup *lg,
 		}
 
 		/* horizontal plotting need update bottom boundary size */
-		if (!p->vertical_plotting && p->bnd_prev_max.left < nc) {
-			p->bnd_prev_max.left = nc;
+		if (!p->vertical_plotting) {
+			if (p->bnd_prev_max.left < nc) {
+				p->bnd_prev_max.left = nc;
+			}
 		}
 
 		attron(color);

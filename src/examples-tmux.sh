@@ -5,6 +5,14 @@
 #
 # Depends: tmux
 #
+# Envs:
+#
+# - NCURSES_NO_HARD_TABS=1
+#
+#   To prevent misaligned output when using `tmux capture-pane` which can occur
+#   because ncurses may replace spaces with tab characters—we disable this
+#   behavior via an environment variable.
+#
 set -e
 
 title="This is Title"
@@ -14,10 +22,10 @@ legend0="Legend 0"
 legend1="Legend 1"
 legend2="Legend 2"
 
-plotcake=$(mktemp ./tmp-plotcake-XXXXXX.sh)
-session=$(mktemp -u plotcake-XXXXXX)
-width=150
-heigh=40
+prog_plotcake=$(mktemp -u ./tmp-plotcake-XXXXXX.sh)
+tmux_session=$(mktemp -u plotcake-XXXXXX)
+tmux_width=150
+tmux_heigh=40
 vertical_plotting=
 stdin_data_format=
 readonly STDIN_DATA_FMTS=(
@@ -28,6 +36,10 @@ readonly STDIN_DATA_FMTS=(
 )
 skip_cleanup=
 declare -a sent_keys
+enable_run_examples=
+filter_examples=
+update_examples=
+enable_verbose_mode=
 
 readonly MYDIR=$(dirname $(realpath $0))
 . ${MYDIR}/tools/lib-plotcake.sh
@@ -41,25 +53,47 @@ ${BOLD}SYNOPSIS${RST}
     plotcake-examples-tmux [opts]
 
 ${BOLD}OPTIONS${RST}
+    --width [WIDTH]               specify terminal width
+    --heigh [HEIGH]               specify terminal heigh
     --vertical-plotting           test plotcake vertical plotting
     --stdin-data-format [FORMAT]  test stdint data format: '${STDIN_DATA_FMTS[@]}'
     --skip-cleanup                skip cleanup
+    --run-examples                run examples
+    --filter-examples [PATTERN]   filter-in examples for --run-examples
+    --update-examples             update examples logs
     -h, --help                    show this information
+    -v, --verbose                 enable verbose mode
 "
 	exit ${1-0}
 }
 
-OPTS=$(getopt --options h \
+OPTS=$(getopt --options hv \
 		--long help \
+		--long verbose \
+		--long width: \
+		--long heigh: \
 		--long vertical-plotting \
 		--long stdin-data-format: \
 		--long skip-cleanup \
+		--long run-examples \
+		--long filter-examples: \
+		--long update-examples \
 		--name plotcake-examples-tmux -- "$@")
 
 eval set -- "$OPTS"
 
 while true; do
 	case $1 in
+	--width)
+		shift
+		tmux_width=${1}
+		shift
+		;;
+	--heigh)
+		shift
+		tmux_heigh=${1}
+		shift
+		;;
 	--vertical-plotting)
 		shift
 		vertical_plotting=ON
@@ -67,8 +101,7 @@ while true; do
 	--stdin-data-format)
 		shift
 		if ! [[ " ${STDIN_DATA_FMTS[@]} " =~ " ${1} " ]]; then
-			echo >&2 "ERROR: bad --stdin-data-format '${1}'"
-			exit 1
+			error "bad --stdin-data-format '${1}'"
 		fi
 		stdin_data_format=${1}
 		shift
@@ -77,9 +110,26 @@ while true; do
 		shift
 		skip_cleanup=ON
 		;;
+	--run-examples)
+		shift
+		enable_run_examples=ON
+		;;
+	--filter-examples)
+		shift
+		filter_examples=${1}
+		shift
+		;;
+	--update-examples)
+		shift
+		update_examples=ON
+		;;
 	-h | --help)
 		shift
 		__usage__
+		;;
+	-v | --verbose)
+		shift
+		enable_verbose_mode=ON
 		;;
 	--)
 		shift
@@ -87,6 +137,17 @@ while true; do
 		;;
 	esac
 done
+
+if [[ ${enable_verbose_mode} ]]; then
+	export PS4='+${BASH_SOURCE}:${LINENO}:${FUNCNAME[0]}: '
+	set -x
+fi
+
+print_info() {
+	echo "==========vertical_plotting=${vertical_plotting}"
+	echo "==========stdin_data_format=${stdin_data_format}"
+	echo "==========skip_cleanup=${skip_cleanup}"
+}
 
 is_scatter() {
 	if [[ ${stdin_data_format} =~ scatter ]]; then
@@ -105,45 +166,42 @@ is_line() {
 	return 1
 }
 
+# $1: x,width
+# $2: y,heigh
+resize_window() {
+	tmux resize-window -t ${tmux_session} -x ${1} -y ${2}
+}
+
+# env PLOTCAKE
+new_session() {
+	NCURSES_NO_HARD_TABS=1 PLOTCAKE="${PLOTCAKE}" \
+		tmux new-session -d -s ${tmux_session} \
+			-x ${tmux_width} -y ${tmux_heigh}
+	resize_window ${tmux_width} ${tmux_heigh}
+
+	tmux send-keys -t ${tmux_session} "clear" Enter
+
+	PLOTCAKE="${PLOTCAKE}" \
+		tmux send-keys -t ${tmux_session} "${prog_plotcake}" \
+			Enter
+}
+
+list_sessions() {
+	tmux list-sessions
+}
+
 kill_session() {
-	tmux kill-session -t ${session} || true
+	tmux kill-session -t ${tmux_session} 2>/dev/null || true
 }
-
-print_info() {
-	echo "==========vertical_plotting=${vertical_plotting}"
-	echo "==========stdin_data_format=${stdin_data_format}"
-	echo "==========skip_cleanup=${skip_cleanup}"
-}
-
-cleanup()
-{
-	local err=$?
-	kill_session
-	if [[ ${err} -ne 0 ]]; then
-		echo >&2 "ERROR: test failed."
-		echo >&2 "----------------- ${plotcake} ---------------------"
-		cat >&2 ${plotcake}
-		echo >&2 "----------------- keys ---------------------"
-		echo >&2 "${sent_keys[@]}"
-		echo >&2 "----------------- info ---------------------"
-		print_info >&2
-		exit ${err}
-	else
-		if [[ -z ${skip_cleanup} ]]; then
-			rm ${plotcake}
-		fi
-	fi
-}
-trap cleanup EXIT
 
 send_keys() {
 	local key=${1}
-	tmux send-keys -t ${session} "${key}"
+	tmux send-keys -t ${tmux_session} "${key}"
 	sent_keys+=( ${key} )
 }
 
 capture_pane() {
-	tmux capture-pane -t ${session} -p
+	NCURSES_NO_HARD_TABS=1 tmux capture-pane -t ${tmux_session} -p
 }
 
 check_content() {
@@ -193,7 +251,179 @@ check_legends_dialog() {
 	fi
 }
 
-cat >${plotcake}<<EOF
+run_examples() {
+	local EXAMPLES_DIR=${MYDIR}/examples
+	local scripts=( $(find ${EXAMPLES_DIR} -name '*.sh') )
+	local script key
+
+	tmux_session="plotcake-test-examples"
+	for script in ${scripts[@]}
+	do
+		local example_name="$(basename ${script%.*})"
+		local example_dir="$(dirname ${script})"
+		local example_type="$(basename ${example_dir})"
+		local expect_log=${script%.*}.log
+		local conf=${script%.*}.conf
+		local run_log=${example_dir}/.${example_name}.run.log
+
+		if [[ ${filter_examples} ]]; then
+			local filter=$(echo ${example_name} | grep -E "${filter_examples}")
+			if [[ -z "${filter}" ]]; then
+				echo "SKIP: ${example_name}"
+				continue
+			fi
+		fi
+
+		if [[ ${example_type} == examples ]]; then
+			example_type=base
+		fi
+
+		if ! [[ " base unicode " =~ " ${example_type} " ]]; then
+			error "Unknown example type '${example_type}'"
+		fi
+
+		echo "#########################################################"
+		echo "# Name: ${example_name}"
+		echo "# Type: ${example_type}"
+		echo "# Dir: ${example_dir}"
+		echo "# plotcake: ${PLOTCAKE}, $(${PLOTCAKE} --version | awk '{print $2}')"
+
+		if [[ -f ${conf} ]]; then
+			echo "# Conf: ${conf}"
+			source ${conf}
+		fi
+
+		tmux_width=${TMUX_WIDTH:-50}
+		tmux_heigh=${TMUX_HEIGH:-30}
+
+		local resize_cols=( ${RESIZE_COLS[@]} )
+		local resize_rows=( ${RESIZE_ROWS[@]} )
+
+		if [[ ${#resize_cols[@]} -ne ${#resize_rows[@]} ]]; then
+			error "Number of window resize cols and rows are not matched!"
+		fi
+
+		# Give enough time to finish draw.
+		local sleep_new=${SLEEP_NEW:-0.4}
+		local sleep_keys=${SLEEP_KEYS:-0.1}
+		local sleep_resize=${SLEEP_RESIZE:-0.1}
+
+		if [[ -z ${update_examples} ]] && [[ ! -f ${expect_log} ]]; then
+			error "Not found ${expect_log}"
+		fi
+
+		prog_plotcake="${script}"
+
+		echo "# program: ${prog_plotcake}"
+		echo "# Width: ${tmux_width}"
+		echo "# Heigh: ${tmux_heigh}"
+		echo "# ResizeCols: ${resize_cols[@]}"
+		echo "# ResizeRows: ${resize_rows[@]}"
+		echo "# SleepNew: ${sleep_new} seconds"
+		echo "# SleepKeys: ${sleep_keys} seconds"
+		echo "# SleepResize: ${sleep_resize} seconds"
+		echo "# SEND_KEYS: ( ${SEND_KEYS[@]} )"
+
+		rm -f ${run_log}
+		#${PLOTCAKE} --version | tee ${run_log}
+
+		new_session
+		sleep ${sleep_new}
+		capture_pane | tee --append ${run_log}
+
+		for key in ${SEND_KEYS[@]}
+		do
+			send_keys ${key}
+			sleep ${sleep_keys}
+			capture_pane | tee --append ${run_log}
+
+		done
+
+		for ((i=0;i<${#resize_cols[@]};i++))
+		do
+			local col=${resize_cols[$i]}
+			local row=${resize_rows[$i]}
+			resize_window ${col} ${row}
+			sleep ${sleep_resize}
+			capture_pane | tee --append ${run_log}
+		done
+
+		sleep 0.1
+		echo "---------------------------------------------------------"
+		echo -e "\033[31m"
+		if [[ ! -f ${expect_log} ]]; then
+			# Generate the examples logs
+			if [[ ${update_examples} ]]; then
+				cp ${run_log} ${expect_log}
+			fi
+		else
+			diff -up ${expect_log} ${run_log} || {
+				# Update the examples logs
+				if [[ ${update_examples} ]]; then
+					cp ${run_log} ${expect_log}
+				else
+					echo -e "\033[m"
+					exit 1
+				fi
+			}
+		fi
+		echo -e "\033[m"
+		kill_session
+
+		TMUX_WIDTH=
+		TMUX_HEIGH=
+		RESIZE_COLS=()
+		RESIZE_ROWS=()
+		SLEEP_NEW=
+		SLEEP_KEYS=
+		SLEEP_RESIZE=
+		SEND_KEYS=()
+	done
+}
+
+################################################################################
+#                                    main                                      #
+################################################################################
+
+cleanup()
+{
+	local err=$?
+	kill_session
+	if [[ ${enable_run_examples} ]]; then
+		if [[ ${err} -ne 0 ]]; then
+			echo >&2 "ERROR: test failed."
+		fi
+	else
+		if [[ ${err} -ne 0 ]]; then
+			echo >&2 "ERROR: test failed."
+			echo >&2 "----------------- ${prog_plotcake} ---------------------"
+			cat >&2 ${prog_plotcake}
+			echo >&2 "----------------- keys ---------------------"
+			echo >&2 "${sent_keys[@]}"
+			echo >&2 "----------------- info ---------------------"
+			print_info >&2
+			exit ${err}
+		else
+			if [[ -z ${skip_cleanup} ]] && [[ -f ${prog_plotcake} ]]; then
+				rm ${prog_plotcake}
+			fi
+		fi
+	fi
+}
+trap cleanup EXIT
+
+################################################################################
+#                                  examples                                    #
+################################################################################
+if [[ ${enable_run_examples} ]]; then
+	run_examples
+	exit 0
+fi
+
+################################################################################
+#                                 check content                                #
+################################################################################
+cat >${prog_plotcake}<<EOF
 #!/bin/bash
 set -e
 interval=1
@@ -241,11 +471,11 @@ done | ${PLOTCAKE} ${vertical_plotting:+--vertical-plotting} \\
 	-l "${legend1}" -D utf8-line \\
 	-l "${legend2}" -D utf8-line
 EOF
-chmod +x ${plotcake}
+chmod +x ${prog_plotcake}
 
-tmux new-session -d -s ${session} -x ${width} -y ${heigh} ${plotcake}
+new_session
 
-tmux list-sessions
+list_sessions
 sleep 0.5
 
 check_content "${title}"
@@ -257,11 +487,10 @@ if [[ $(is_line) ]]; then
 	check_content "${legend1}"
 	check_content "${legend2}"
 elif [[ $(is_scatter) ]]; then
-	check_content "(12\.000,12\.000|11\.000,11\.000|9\.000,9\.000)"
+	check_content "(12\.000,12\.000|11\.000,11\.000|9\.000,9\.000|8\.000,8\.000)"
 else
 	capture_pane
-	echo >&2 "ERROR: '${stdin_data_format}' is neither line nor scatter"
-	exit 1
+	error "'${stdin_data_format}' is neither line nor scatter"
 fi
 if [[ ${vertical_plotting} ]]; then
 	check_content "\`"
@@ -296,7 +525,9 @@ check_content "$(hostname)"
 check_content "1: ${legend0}"
 check_content "2: ${legend1}"
 check_content "3: ${legend2}"
-check_content "<pid:[0-9]+>"
+if [[ ${IN_DEBUG_MODE} ]]; then
+	check_content "<pid:[0-9]+>"
+fi
 
 send_keys Enter
 send_keys Enter

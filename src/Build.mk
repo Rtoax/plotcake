@@ -18,13 +18,14 @@ $(foreach obj, plotcake keyboard file loadavg lgroup line plot ram stdin \
 id-handler-exec-objs := id-handler.1.o
 
 CFLAGS += ${json-c-cflags}
+CFLAGS += -D__PLOTCAKE__
 CFLAGS_id-handler.1 := -DTEST_MAIN
 
 LDFLAGS += -lm
 LDFLAGS += ${json-c-ldflags}
 LDFLAGS += ${ncurses-ldflags}
 
-SFX_MAX_N := 20
+SFX_MAX_N := 21
 
 prog-y += id-handler-exec
 prog-y += examples.sh
@@ -39,6 +40,8 @@ prog-${HAVE_TMUX} += examples-tmux.sh.12
 prog-${HAVE_TMUX} += examples-tmux.sh.13
 prog-${HAVE_TMUX} += examples-tmux.sh.14
 
+prog-${HAVE_TMUX} += examples-tmux.sh.20
+
 PROG_ARGS_examples-tmux.sh.1 := --stdin-data-format line-separator-newline
 PROG_ARGS_examples-tmux.sh.2 := --stdin-data-format line-separator-semicolon
 PROG_ARGS_examples-tmux.sh.3 := --stdin-data-format scatter-no-separator
@@ -47,6 +50,7 @@ PROG_ARGS_examples-tmux.sh.11 := --vertical-plotting
 PROG_ARGS_examples-tmux.sh.12 := --vertical-plotting ${PROG_ARGS_examples-tmux.sh.1}
 PROG_ARGS_examples-tmux.sh.13 := --vertical-plotting ${PROG_ARGS_examples-tmux.sh.2}
 PROG_ARGS_examples-tmux.sh.14 := --vertical-plotting ${PROG_ARGS_examples-tmux.sh.3}
+PROG_ARGS_examples-tmux.sh.20 := --run-examples
 
 post-y += build/plotcake
 post-y += id-handler-glibc

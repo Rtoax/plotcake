@@ -23,7 +23,16 @@
 static const char *verstring = GIT_REPO " " MY_VERSION;
 
 static int __paint_help_win(struct plot *p, bool init);
-static int __paint_legends_win(struct plot *p, bool init);
+static int __paint_legends_win(struct plot *p, bool init, bool reset);
+static int __paint_warning_win(struct plot *p, bool init, bool reset);
+
+static int restart_warning_dialog_timer(struct plot *p);
+static int restart_legends_dialog_timer(struct plot *p);
+
+static int win_dialog_timer_timeout_handler(long fd, int *reset_fd,
+					    struct plot *p, struct dialog *d);
+static void dialog_del_from_window(struct plot *p, struct dialog *d);
+static void dialog_add_to_window(struct plot *p, struct dialog *d);
 
 int plot_height(const struct plot *p)
 {
@@ -74,7 +83,7 @@ void plot_update_size(struct plot *p, bool init)
 	switch (p->kb->current_key) {
 	case 'r':
 	case 's':
-	case 't':
+	case 't': /* 't' need update non-vertical plotting mode */
 	case 'x': /* 'x' need update in vertical plotting mode */
 		p->bnd.top = p->bnd_prev_max.top;
 		p->bnd.bottom = p->bnd_prev_max.bottom;
@@ -88,18 +97,6 @@ void plot_update_size(struct plot *p, bool init)
 	p->bnd_prev_max.bottom = BND_BOTTOM(p);
 	p->bnd_prev_max.left = BND_LEFT(p);
 	p->bnd_prev_max.right = BND_RIGHT(p);
-}
-
-void __plot_warning(const struct plot *p, char *fmt, ...)
-{
-	char buff[256];
-	va_list va;
-	va_start(va, fmt);
-	vsnprintf(buff, 256, fmt, va);
-	va_end(va);
-	attron(getflavor(C_RED) | A_BOLD);
-	mvaddstr(plot_height(p) / 2, (plot_width(p) - strlen(buff)) / 2, buff);
-	attroff(getflavor(C_RED) | A_BOLD);
 }
 
 int get_plot_value_heigh(const struct plot *p, double min, double max, double v)
@@ -196,18 +193,22 @@ static void __draw_title(const struct plot *p)
 	mvaddstr(0, (col - strlen(buf)) / 2, buf);
 	wattroff(p->win, getflavor(C_BLUE) | A_BOLD);
 
+#ifdef DEBUG
 	if (p->debug) {
 		char buf2[64];
 		snprintf(buf2, sizeof(buf2), "<pid:%d>", getpid());
 		mvaddstr(1, (col - strlen(buf2)) / 2, buf2);
 	}
+#endif
 
 	/* plot loadavg */
-	get_loads(loads);
-	snprintf(loads_str, sizeof(loads_str), "%.2f %.2f %.2f", loads[0],
-		 loads[1], loads[2]);
-	mvwprintw(p->win, 0, p->horizontal - strlen(loads_str), "%s",
-		  loads_str);
+	if (p->show_loads) {
+		get_loads(loads);
+		snprintf(loads_str, sizeof(loads_str), "%.2f %.2f %.2f",
+			 loads[0], loads[1], loads[2]);
+		mvwprintw(p->win, 0, p->horizontal - strlen(loads_str), "%s",
+			  loads_str);
+	}
 }
 
 const char *get_plot_xlabel(const struct plot *p)
@@ -346,9 +347,9 @@ static void paint_lgroup(struct plot *p, const struct lgroup *lg)
 		 * If the amount of data is insufficient to fill a screen, then
 		 * @shift is meaningless, so clear it.
 		 */
-		const int _nvs = (l->count + p->__line.ln_x_scale - 1) /
-				 p->__line.ln_x_scale;
-		if (p->plotwidth > _nvs) {
+		const int _nv_scale = (l->count + p->__line.ln_x_scale - 1) /
+				      p->__line.ln_x_scale;
+		if (p->plotwidth > _nv_scale) {
 			p->__line.x_shift_left = shift = 0;
 		}
 
@@ -557,7 +558,9 @@ static void __paint_plot(struct plot *p)
 		}
 	}
 
-	__draw_footer(p);
+	if (p->show_footer) {
+		__draw_footer(p);
+	}
 
 	move(0, 0);
 }
@@ -576,14 +579,12 @@ void plot_update_lines(struct plot *p)
 	}
 }
 
-static void __plot_redraw(struct plot *p)
+static void ____plot_draw(struct plot *p)
 {
-	p->need_redraw = false;
-	p->redrawcount++;
-
 	erase();
 	erase_dialog(&p->help);
 	erase_dialog(&p->legends);
+	erase_dialog(&p->warning);
 
 	/**
 	 * Handle the keyboard first, because 'reset' need before paint.
@@ -591,13 +592,24 @@ static void __plot_redraw(struct plot *p)
 	if (p->kb->current_key != 0)
 		exec_key_handler(p->kb, p->kb->current_key);
 
+	/**
+	 * When the debug mode changes, we need to reset some things.
+	 */
+	if (p->switch_debug) {
+		if (p->legends_timerfd != -1) {
+			restart_legends_dialog_timer(p);
+			__paint_legends_win(p, false, true);
+		}
+	}
+
 	__paint_plot(p);
 
 	/**
 	 * Paint the pop dialog window after curves.
 	 */
 	__paint_help_win(p, false);
-	__paint_legends_win(p, false);
+	__paint_legends_win(p, false, false);
+	__paint_warning_win(p, false, false);
 }
 
 static void __redraw_id_fn(const struct id_handler *id, void *arg)
@@ -606,14 +618,12 @@ static void __redraw_id_fn(const struct id_handler *id, void *arg)
 	refresh_dialog(_d);
 }
 
-void plot_redraw(struct plot *p)
+static void __plot_redraw(struct plot *p)
 {
-	__plot_redraw(p);
+	p->need_redraw = false;
+	p->redrawcount++;
 
-	if (p->need_redraw) {
-		plot_update_size(p, false);
-		__plot_redraw(p);
-	}
+	____plot_draw(p);
 
 	wnoutrefresh(p->win);
 
@@ -624,6 +634,18 @@ void plot_redraw(struct plot *p)
 	/* do some reset */
 	plot_update_size(p, false);
 	p->kb->current_key = 0;
+	p->switch_debug = false;
+}
+
+void plot_redraw(struct plot *p)
+{
+	p->need_redraw = true;
+	__plot_redraw(p);
+
+	if (p->need_redraw) {
+		plot_update_size(p, false);
+		__plot_redraw(p);
+	}
 }
 
 static const char *key_helps[] = {
@@ -692,13 +714,18 @@ static int __paint_help_win(struct plot *p, bool init)
 }
 
 /**
- * @return: return 0, 1, 2 if success, 0: without drawing, 1: create window,
- *          2: not create window.
+ * @return: return 0, 1, 2, 3 if success:
+ *          0: without drawing
+ *          1: create window
+ *          2: not create WINDOW
+ *          3: reset the WINDOW
+ *
+ * @max_legend_len: only shows legend draw_ops in debug mode.
  */
-static int __paint_legends_win(struct plot *p, bool init)
+static int __paint_legends_win(struct plot *p, bool init, bool reset)
 {
 	int ret = 0, i, nline = 0, h, w;
-	int max_name_len = 0;
+	int max_name_len = 0, max_legend_len = 0;
 	WINDOW *win = p->legends.win;
 	int ndraw = 6;
 
@@ -706,7 +733,7 @@ static int __paint_legends_win(struct plot *p, bool init)
 	 * If no initialization flag is specified and the window is null, the
 	 * drawing process is skipped.
 	 */
-	if (!init && !win)
+	if (!init && !win && !reset)
 		return 0;
 
 #define TITLE_LINES "[ LINES ]"
@@ -720,6 +747,11 @@ static int __paint_legends_win(struct plot *p, bool init)
 				int len = strlen(ln->name);
 				if (len > max_name_len)
 					max_name_len = len;
+				if (p->debug) {
+					len = strlen(ln->ops->name);
+					if (len > max_legend_len)
+						max_legend_len = len;
+				}
 			}
 		}
 		ndraw = 6;
@@ -733,6 +765,11 @@ static int __paint_legends_win(struct plot *p, bool init)
 			int len = strlen(s->name);
 			if (len > max_name_len)
 				max_name_len = len;
+			len = strlen(s->ops->name);
+			if (p->debug) {
+				if (len > max_legend_len)
+					max_legend_len = len;
+			}
 		}
 		ndraw = 1;
 		if (max_name_len < sizeof(TITLE_SCATTER) + 4) {
@@ -745,19 +782,28 @@ static int __paint_legends_win(struct plot *p, bool init)
 	if (p->vertical_plotting) {
 		h = p->plotwidth / 2 + p->bnd.left - (nline / 2) - 1;
 		w = p->plotheight / 2 + p->bnd.bottom -
-		    (max_name_len + ndraw) / 2;
+		    (max_name_len + max_legend_len + ndraw) / 2;
 	} else {
 		h = p->plotheight / 2 + p->bnd.top - (nline / 2) - 1;
-		w = p->plotwidth / 2 + p->bnd.left - (max_name_len + ndraw) / 2;
+		w = p->plotwidth / 2 + p->bnd.left -
+		    (max_name_len + max_legend_len + ndraw) / 2;
 	}
 
-	if (init && win) {
+	if (reset && win) {
+		erase_dialog(&p->legends);
+		del_dialog(&p->legends);
+		win = newwin(nline + 2,
+			     max_name_len + max_legend_len + ndraw + 3, h, w);
+		new_dialog(&p->legends, win);
+		ret = 3;
+	} else if (init && win) {
 		ret = 2;
 	} else if (init && !win) {
 		/**
 		 * 3: 2 window border and 1 space between draw and name.
 		 */
-		win = newwin(nline + 2, max_name_len + ndraw + 3, h, w);
+		win = newwin(nline + 2,
+			     max_name_len + max_legend_len + ndraw + 3, h, w);
 		new_dialog(&p->legends, win);
 		ret = 1;
 	}
@@ -773,6 +819,11 @@ static int __paint_legends_win(struct plot *p, bool init)
 				mvwprintw(win, i + 1, ndraw + 1, " %s",
 					  ln->name);
 				wattroff(win, getflavor(ln->color) | A_BOLD);
+				if (p->debug) {
+					mvwprintw(win, i + 1,
+						  ndraw + strlen(ln->name) + 2,
+						  " %s", ln->ops->name);
+				}
 				i++;
 			}
 		}
@@ -784,6 +835,11 @@ static int __paint_legends_win(struct plot *p, bool init)
 			s->ops->point(p, win, i + 1, 1);
 			mvwprintw(win, i + 1, ndraw + 1, " %s", s->name);
 			wattroff(win, getflavor(s->color) | A_BOLD);
+			if (p->debug) {
+				mvwprintw(win, i + 1,
+					  ndraw + strlen(s->name) + 2, " %s",
+					  s->ops->name);
+			}
 			i++;
 		}
 	}
@@ -802,6 +858,179 @@ static int __paint_legends_win(struct plot *p, bool init)
 		mvwprintw(win, 0, 2, TITLE_SCATTER);
 	}
 	wattroff(win, A_BOLD);
+
+	return ret;
+}
+
+static int win_dialog_warning_timer_timeout_handler(long fd, void *arg)
+{
+	struct plot *p = arg;
+	return win_dialog_timer_timeout_handler(fd, &p->warn_timerfd, p,
+						&p->warning);
+}
+
+static int restart_warning_dialog_timer(struct plot *p)
+{
+	if (p->warn_timerfd != -1) {
+		plotcake_poll_del_fd(p->warn_timerfd);
+		if (find_id_handler(NULL, p->warn_timerfd)) {
+			unregister_id(NULL, p->warn_timerfd);
+			close(p->warn_timerfd);
+		}
+		p->warn_timerfd = -1;
+	}
+	p->warn_timerfd = new_timerfd(EXPIRED_USECS_WARNING * 1000);
+	plotcake_poll_add_fd(p->warn_timerfd);
+	register_id(NULL, p->warn_timerfd,
+		    win_dialog_warning_timer_timeout_handler, p);
+	dialog_del_from_window(p, &p->warning);
+	dialog_add_to_window(p, &p->warning);
+	return 0;
+}
+
+/**
+ * @fmt no need newline ('\n') in the end.
+ */
+__printf(3, 4) void __plot_warning(int level, struct plot *p, char *fmt, ...)
+{
+	va_list va;
+	struct warn_log_st *log;
+
+	restart_warning_dialog_timer(p);
+
+	p->warn_logs = realloc(p->warn_logs,
+			       sizeof(struct warn_log_st) * (p->warn_num + 1));
+	log = &p->warn_logs[p->warn_num];
+
+	log->level = level;
+	log->buf = malloc(sizeof(char) * LOG_BUF_SIZE);
+
+	va_start(va, fmt);
+	vsnprintf(log->buf, LOG_BUF_SIZE, fmt, va);
+	va_end(va);
+
+	p->warn_num++;
+
+	__paint_warning_win(p, true, true);
+}
+
+void plot_free_warn_logs(struct plot *p)
+{
+	for (int i = 0; i < p->warn_num; i++) {
+		free(p->warn_logs[i].buf);
+	}
+	p->warn_num = 0;
+	free(p->warn_logs);
+}
+
+static int max_warn_logs_len(const struct plot *p)
+{
+	int max = 0;
+	for (int i = 0; i < p->warn_num; i++) {
+		int n = strlen(p->warn_logs[i].buf);
+		if (n > max)
+			max = n;
+	}
+	return max + 2;
+}
+
+/**
+ * @return: return 0, 1, 2, 3 if success
+ *          0: without drawing
+ *          1: create window
+ *          2: not create WINDOW
+ *          3: reset the WINDOW
+ */
+static int __paint_warning_win(struct plot *p, bool init, bool reset)
+{
+	int ret = 0;
+	int start_h, start_w;
+	int win_height, win_width;
+	WINDOW *win = p->warning.win;
+
+	/**
+	 * If no initialization flag is specified and the window is null, the
+	 * drawing process is skipped.
+	 */
+	if (!init && !win && !reset)
+		return 0;
+
+	if (p->vertical_plotting) {
+		if (p->warn_num + 2 > p->plotwidth) {
+			win_height = p->plotwidth;
+		} else {
+			win_height = p->warn_num + 2;
+		}
+		if (max_warn_logs_len(p) + 2 > p->plotheight) {
+			win_width = p->plotheight;
+		} else {
+			win_width = max_warn_logs_len(p) + 2;
+		}
+	} else {
+		if (p->warn_num + 2 > p->plotheight) {
+			win_height = p->plotheight;
+		} else {
+			win_height = p->warn_num + 2;
+		}
+		if (max_warn_logs_len(p) + 2 > p->plotwidth) {
+			win_width = p->plotwidth;
+		} else {
+			win_width = max_warn_logs_len(p) + 2;
+		}
+	}
+
+	if (p->vertical_plotting) {
+		start_h = p->plotwidth / 2 + p->bnd.left - win_height / 2;
+		start_w = p->plotheight / 2 + p->bnd.bottom - win_width / 2;
+	} else {
+		start_h = p->plotheight / 2 + p->bnd.top - win_height / 2;
+		start_w = p->plotwidth / 2 + p->bnd.left - win_width / 2;
+	}
+
+	if (reset && win) {
+		erase_dialog(&p->warning);
+		del_dialog(&p->warning);
+		win = newwin(win_height, win_width, start_h, start_w);
+		new_dialog(&p->warning, win);
+		ret = 3;
+	} else if (init && win) {
+		ret = 2;
+	} else if (init && !win) {
+		win = newwin(win_height, win_width, start_h, start_w);
+		new_dialog(&p->warning, win);
+		ret = 1;
+	}
+
+	int skip_n = p->warn_num + 2 - win_height;
+
+	wattron(win, getflavor(C_RED));
+	set_win_border(win, p->win_border_type);
+
+#ifdef DEBUG
+	mvwprintw(win, 0, 2, "[ WARN h%dw%ds%d]", win_height, win_width,
+		  skip_n);
+#else
+	mvwprintw(win, 0, 2, "[ WARN ]");
+#endif
+	for (int i = 0; i < p->warn_num; i++) {
+		if (i < skip_n)
+			continue;
+		int y = i + 1;
+		if (skip_n > 0) {
+			y -= skip_n;
+		}
+		(void)win_width; /* TODO: limit width of logs */
+
+		struct warn_log_st *log = &p->warn_logs[i];
+#ifdef DEBUG
+		mvwprintw(win, win_height - 1, 2, "[y=%d,i=%d]", y, i);
+#endif
+		/**
+		 * TODO: add log level
+		 */
+		mvwprintw(win, y, 1, "%s", log->buf);
+	}
+	wattroff(win, getflavor(C_RED));
 
 	return ret;
 }
@@ -846,7 +1075,7 @@ static int win_dialog_timer_timeout_handler(long fd, int *reset_fd,
 	/**
 	 * delete dialog, thus, need redraw.
 	 */
-	plot_redraw(p);
+	__plot_redraw(p);
 	return 0;
 }
 
@@ -888,13 +1117,8 @@ static int key_h_handler(int key, void *arg)
 	return 0;
 }
 
-/**
- * Press key 'l', display the label for each line.
- */
-static int key_l_handler(int key, void *arg)
+static int restart_legends_dialog_timer(struct plot *p)
 {
-	struct plot *p = arg;
-	__paint_legends_win(p, true);
 	if (p->legends_timerfd != -1) {
 		plotcake_poll_del_fd(p->legends_timerfd);
 		if (find_id_handler(NULL, p->legends_timerfd)) {
@@ -913,6 +1137,17 @@ static int key_l_handler(int key, void *arg)
 }
 
 /**
+ * Press key 'l', display the label for each line.
+ */
+static int key_l_handler(int key, void *arg)
+{
+	struct plot *p = arg;
+	restart_legends_dialog_timer(p);
+	__paint_legends_win(p, true, false);
+	return 0;
+}
+
+/**
  * Press key 'r', reset plot
  */
 static int key_r_handler(int key, void *arg)
@@ -923,6 +1158,7 @@ static int key_r_handler(int key, void *arg)
 		plot_ln_scale_init(p);
 		p->__line.x_shift_left = 0;
 	}
+	plot_debug(p, "press reset key '%c'", key);
 	return 0;
 }
 
@@ -933,6 +1169,7 @@ static int key_s_handler(int key, void *arg)
 {
 	struct plot *p = arg;
 	set_stacked_line_chart(p, !enabled_stacked_line_chart(p));
+	plot_debug(p, "press stacked-line key '%c'", key);
 	return 0;
 }
 
@@ -943,6 +1180,7 @@ static int key_t_handler(int key, void *arg)
 {
 	struct plot *p = arg;
 	p->math_trans = (p->math_trans + 1) % MATH_TRANS_MAX;
+	plot_debug(p, "press t key '%c'", key);
 	return 0;
 }
 
@@ -955,6 +1193,7 @@ static int key_x_handler(int key, void *arg)
 	if (p->plot_type == PLOT_TYPE_LINE) {
 		p->__line.x_type = (p->__line.x_type + 1) % X_AXIS_TYPE_MAX;
 	}
+	plot_debug(p, "press x key '%c'", key);
 	return 0;
 }
 
@@ -964,6 +1203,7 @@ static int key_up_handler(int key, void *arg)
 	if (p->plot_type == PLOT_TYPE_LINE) {
 		plot_ln_scale_up(arg);
 	}
+	plot_debug(p, "press up key '%c'", key);
 	return 0;
 }
 
@@ -973,6 +1213,7 @@ static int key_down_handler(int key, void *arg)
 	if (p->plot_type == PLOT_TYPE_LINE) {
 		plot_ln_scale_down(arg);
 	}
+	plot_debug(p, "press down key '%c'", key);
 	return 0;
 }
 
@@ -1022,8 +1263,8 @@ static int key_right_handler(int key, void *arg)
 }
 
 int plot_init(struct plot *p, struct keyboard *kb, const char *file, bool debug,
-	      enum ln_x_type x_type, enum draw_ops_type_enum axis,
-	      enum win_border_type win_border)
+	      bool show_loads, bool show_footer, enum ln_x_type x_type,
+	      enum draw_ops_type_enum axis, enum win_border_type win_border)
 {
 	int err = 0;
 
@@ -1036,6 +1277,8 @@ int plot_init(struct plot *p, struct keyboard *kb, const char *file, bool debug,
 
 	p->plot_type = PLOT_TYPE_LINE;
 	p->debug = debug;
+	p->show_loads = show_loads;
+	p->show_footer = show_footer;
 	err = set_plot_axis_curve_type(p, axis);
 	if (err) {
 		return err;
@@ -1048,6 +1291,7 @@ int plot_init(struct plot *p, struct keyboard *kb, const char *file, bool debug,
 	p->shift_timerfd = -1;
 	p->help_timerfd = -1;
 	p->legends_timerfd = -1;
+	p->warn_timerfd = -1;
 
 	err = err ?: register_key_handler(kb, 'r', p, key_r_handler);
 	err = err ?: register_key_handler(kb, 's', p, key_s_handler);
@@ -1104,6 +1348,8 @@ unsigned long plot_mem_size(const struct plot *p)
 			bytes += sizeof(struct __point) * s->count;
 		}
 	}
+	bytes += p->warn_num * (sizeof(struct warn_log_st) + LOG_BUF_SIZE);
+
 	return bytes;
 }
 
