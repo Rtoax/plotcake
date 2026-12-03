@@ -37,6 +37,7 @@ readonly STDIN_DATA_FMTS=(
 skip_cleanup=
 declare -a sent_keys
 enable_run_examples=
+declare -A examples_rslt
 filter_examples=
 update_examples=
 enable_verbose_mode=
@@ -169,11 +170,13 @@ is_line() {
 # $1: x,width
 # $2: y,heigh
 resize_window() {
+	pc_logger "tmux[${tmux_session}]: resize window x=${1} y=${2}"
 	tmux resize-window -t ${tmux_session} -x ${1} -y ${2}
 }
 
 # env PLOTCAKE
 new_session() {
+	pc_logger "tmux: new session ${tmux_session}, prog: ${prog_plotcake}"
 	NCURSES_NO_HARD_TABS=1 PLOTCAKE="${PLOTCAKE}" \
 		tmux new-session -d -s ${tmux_session} \
 			-x ${tmux_width} -y ${tmux_heigh}
@@ -191,6 +194,7 @@ list_sessions() {
 }
 
 kill_session() {
+	pc_logger "tmux: kill session ${tmux_session}"
 	tmux kill-session -t ${tmux_session} 2>/dev/null || true
 }
 
@@ -198,6 +202,7 @@ send_keys() {
 	local key=${1}
 	tmux send-keys -t ${tmux_session} "${key}"
 	sent_keys+=( ${key} )
+	pc_logger "tmux[${tmux_session}]: send key '${key}'"
 }
 
 capture_pane() {
@@ -208,6 +213,8 @@ check_content() {
 	local pattern="${@}"
 	local pane="$(capture_pane)"
 	local match="$(echo -e "${pane}" | grep -oE "${pattern}")"
+
+	pc_logger "tmux[${tmux_session}]: check content: '${pattern}'"
 	if [[ -z "${match}" ]]; then
 		echo -e >&2 "\033[1;31mERROR: pattern '${pattern}' was not matched in:\033[m\n\n'${pane}'"
 		exit 1
@@ -278,19 +285,27 @@ run_examples() {
 			example_type=base
 		fi
 
-		if ! [[ " base unicode " =~ " ${example_type} " ]]; then
+		if ! [[ " base plotting unicode warning " =~ " ${example_type} " ]]; then
 			error "Unknown example type '${example_type}'"
 		fi
 
 		echo "#########################################################"
-		echo "# Name: ${example_name}"
-		echo "# Type: ${example_type}"
+		echo "# Name: ${example_type}/${example_name}"
 		echo "# Dir: ${example_dir}"
 		echo "# plotcake: ${PLOTCAKE}, $(${PLOTCAKE} --version | awk '{print $2}')"
 
 		if [[ -f ${conf} ]]; then
 			echo "# Conf: ${conf}"
 			source ${conf}
+
+			if [[ ${example_type} == plotting ]]; then
+				if [[ -z ${FIFO_PATH} ]]; then
+					error "'plotting' type must define 'FIFO_PATH='"
+				fi
+				if [[ -z ${FIFO_COMMANDS} ]]; then
+					error "'plotting' type must define 'FIFO_COMMANDS=()'"
+				fi
+			fi
 		fi
 
 		tmux_width=${TMUX_WIDTH:-50}
@@ -303,8 +318,8 @@ run_examples() {
 			error "Number of window resize cols and rows are not matched!"
 		fi
 
-		# Give enough time to finish draw.
-		local sleep_new=${SLEEP_NEW:-0.4}
+		# Give enough time to finish drawing.
+		local sleep_new=${SLEEP_NEW:-0.5}
 		local sleep_keys=${SLEEP_KEYS:-0.1}
 		local sleep_resize=${SLEEP_RESIZE:-0.1}
 
@@ -336,7 +351,6 @@ run_examples() {
 			send_keys ${key}
 			sleep ${sleep_keys}
 			capture_pane | tee --append ${run_log}
-
 		done
 
 		for ((i=0;i<${#resize_cols[@]};i++))
@@ -347,6 +361,15 @@ run_examples() {
 			sleep ${sleep_resize}
 			capture_pane | tee --append ${run_log}
 		done
+
+		if [[ ${FIFO_PATH} ]]; then
+			for cmd in "${FIFO_COMMANDS[@]}"
+			do
+				eval "${cmd}" | tee ${FIFO_PATH}
+				capture_pane | tee --append ${run_log}
+			done
+			echo EOFQUIT | tee ${FIFO_PATH}
+		fi
 
 		sleep 0.1
 		echo "---------------------------------------------------------"
@@ -370,6 +393,8 @@ run_examples() {
 		echo -e "\033[m"
 		kill_session
 
+		examples_rslt[${example_type}/${example_name}]="SUCCESS"
+
 		TMUX_WIDTH=
 		TMUX_HEIGH=
 		RESIZE_COLS=()
@@ -378,6 +403,14 @@ run_examples() {
 		SLEEP_KEYS=
 		SLEEP_RESIZE=
 		SEND_KEYS=()
+		FIFO_PATH=
+		FIFO_COMMANDS=()
+	done
+
+	echo "#################################################################"
+	for example in ${!examples_rslt[@]}
+	do
+		printf "%-64s %-8s\n" ${example} ${examples_rslt[${example}]}
 	done
 }
 
@@ -391,11 +424,11 @@ cleanup()
 	kill_session
 	if [[ ${enable_run_examples} ]]; then
 		if [[ ${err} -ne 0 ]]; then
-			echo >&2 "ERROR: test failed."
+			echo >&2 "ERROR: test failed, err ${err}."
 		fi
 	else
 		if [[ ${err} -ne 0 ]]; then
-			echo >&2 "ERROR: test failed."
+			echo >&2 "ERROR: test failed, err ${err}."
 			echo >&2 "----------------- ${prog_plotcake} ---------------------"
 			cat >&2 ${prog_plotcake}
 			echo >&2 "----------------- keys ---------------------"
@@ -443,10 +476,10 @@ do
 		data3=( \$(seq --separator=' ' \$j 20 \$((j + 2 * 20))) )
 		case "${stdin_data_format}" in
 		line-separator-newline)
-			echo -e "\${data1[@]}\\n\${data2[@]}\\n\${data3[@]}\\n"
+			echo -en "\${data1[@]}\\n\${data2[@]}\\n\${data3[@]}\\n"
 			;;
 		line-separator-semicolon)
-			echo -e "\${data1[@]};\${data2[@]};\${data3[@]};"
+			echo -en "\${data1[@]};\${data2[@]};\${data3[@]};"
 			;;
 		esac
 		;;

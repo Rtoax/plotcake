@@ -4,11 +4,11 @@
 #include <stdio.h>
 #include <syslog.h>
 #include "utils.h"
+#include "color.h"
 
 struct warn_log_st {
 	int level;
 	char *buf;
-#define LOG_BUF_SIZE 256
 };
 
 #ifdef DEBUG
@@ -29,6 +29,9 @@ struct warn_log_st {
 
 void init_syslog(void);
 void close_syslog(void);
+
+enum color_enum lv2color(int lv);
+const char *lvname(int lv);
 
 __printf(5, 6) void pc_log(int level, const char *file, const char *func,
 			   unsigned long int line, char *fmt, ...);

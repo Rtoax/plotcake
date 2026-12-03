@@ -13,7 +13,7 @@
 bool is_scatter_plot(const char *buf)
 {
 	static bool scatter = false;
-	bool b = stdin_buf_is_scatter_format(buf);
+	bool b = stdin_line_buff_match_scatter(buf);
 	if (b)
 		scatter = true;
 
@@ -71,7 +71,7 @@ static int __add_line(struct lgroup *lg, int i)
 {
 	char name[64] = { 0 };
 	snprintf(name, 64, "line%d", i);
-	enum data_color_enum color = nextdata_color(i);
+	enum color_enum color = nextdata_color(i);
 
 	if (i < get_nr_draw_ops()) {
 		return new_line(lg, name, color) ? 0 : -EEXIST;
@@ -154,9 +154,39 @@ static void __add_dataset(struct lgroup *lg, struct stdin_arg *a, char *buf)
 	free(values);
 }
 
-static void __stdin_update_lines(struct lgroup *lg, struct stdin_arg *a)
+static void stdin_update_lines(struct lgroup *lg, void *arg)
 {
-	char *buf = strdup(a->line_buff);
+	char *buf = NULL;
+	bool is_scatter = false;
+	struct plot *p = lg->plot;
+	struct stdin_arg *a = arg;
+
+	if (a->line_buff[0] == '\0') {
+		pc_warning("Read empty string from stdin?!");
+		return;
+	}
+
+	is_scatter = is_scatter_plot(a->line_buff);
+
+	if (stdin_line_buff_match_line(a->line_buff)) {
+		pc_debug("'%s' match stdin line.\n", a->line_buff);
+		if (p->plot_type == PLOT_TYPE_SCATTER) {
+			pc_error(
+				"Got line pattern buff in scatter plotting, '%s'.\n",
+				a->line_buff);
+		}
+	} else if (stdin_line_buff_match_scatter(a->line_buff)) {
+		is_scatter = true;
+		pc_debug("'%s' match stdin scatter.\n", a->line_buff);
+	} else {
+		pc_error("'%s' not match any of stdin pattern.\n",
+			 a->line_buff);
+		plot_error(p, "'%s' not match any of data pattern.",
+			   a->line_buff);
+		return;
+	}
+
+	buf = strdup(a->line_buff);
 
 	if (!buf)
 		return;
@@ -168,7 +198,7 @@ static void __stdin_update_lines(struct lgroup *lg, struct stdin_arg *a)
 	 * scatter plot; FIXME: this may well be the best approach short of a
 	 * full code refactor.
 	 */
-	if (is_scatter_plot(buf)) {
+	if (is_scatter) {
 		stdin_update_scatter(lg, a, buf);
 		goto done;
 	}
@@ -212,11 +242,6 @@ done:
 	free(buf);
 }
 
-static void stdin_update_lines(struct lgroup *lg, void *arg)
-{
-	__stdin_update_lines(lg, arg);
-}
-
 void stdin_debug_lines(const struct lgroup *lg, void *arg)
 {
 	struct stdin_arg *a = arg;
@@ -230,11 +255,7 @@ void stdin_debug_lines(const struct lgroup *lg, void *arg)
 	 * the output of other content when printing debug information.
 	 * Therefore, the newline character is replaced with a '\'.
 	 */
-	while (s && *s) {
-		if (*s == '\n')
-			*s = '#';
-		s++;
-	}
+	strreplacech(s, '\n', REPLACE_NEWLINE_CHAR_WITH);
 
 	if (p->vertical_plotting) {
 		y = p->bnd.left + 1;
