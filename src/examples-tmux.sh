@@ -4,6 +4,8 @@
 # Copyright (C) 2026 Rong Tao. All rights reserved.
 #
 # Depends: tmux
+#          old version:
+#          - Centos8 tmux 2.7
 #
 # Envs:
 #
@@ -39,8 +41,13 @@ declare -a sent_keys
 enable_run_examples=
 declare -A examples_rslt
 filter_examples=
+declare -a skip_examples
 update_examples=
 enable_verbose_mode=
+
+readonly tmux_version=$(tmux -V | grep -Eo '[0-9]+\.[0-9]+')
+readonly tmux_major=$(echo ${tmux_version} | tr '.' ' ' | awk '{print $1}')
+readonly tmux_minor=$(echo ${tmux_version} | tr '.' ' ' | awk '{print $2}')
 
 readonly MYDIR=$(dirname $(realpath $0))
 . ${MYDIR}/tools/lib-plotcake.sh
@@ -61,6 +68,7 @@ ${BOLD}OPTIONS${RST}
     --skip-cleanup                skip cleanup
     --run-examples                run examples
     --filter-examples [PATTERN]   filter-in examples for --run-examples
+    --skip-examples [PATTERN]     filter-out examples for --run-examples
     --update-examples             update examples logs
     -h, --help                    show this information
     -v, --verbose                 enable verbose mode
@@ -78,6 +86,7 @@ OPTS=$(getopt --options hv \
 		--long skip-cleanup \
 		--long run-examples \
 		--long filter-examples: \
+		--long skip-examples: \
 		--long update-examples \
 		--name plotcake-examples-tmux -- "$@")
 
@@ -118,6 +127,11 @@ while true; do
 	--filter-examples)
 		shift
 		filter_examples=${1}
+		shift
+		;;
+	--skip-examples)
+		shift
+		skip_examples+=( ${1} )
 		shift
 		;;
 	--update-examples)
@@ -174,12 +188,12 @@ resize_window() {
 	tmux resize-window -t ${tmux_session} -x ${1} -y ${2}
 }
 
-# env PLOTCAKE
-new_session() {
-	pc_logger "tmux: new session ${tmux_session}, prog: ${prog_plotcake}"
-	NCURSES_NO_HARD_TABS=1 PLOTCAKE="${PLOTCAKE}" \
-		tmux new-session -d -s ${tmux_session} \
-			-x ${tmux_width} -y ${tmux_heigh}
+# env PLOTCAKE NCURSES_NO_HARD_TABS
+new_session_new() {
+	# Centos8 tmux 2.7 not support '-e'
+	tmux new-session -d -s ${tmux_session} \
+		-e NCURSES_NO_HARD_TABS=1 -e PLOTCAKE=${PLOTCAKE} \
+		-x ${tmux_width} -y ${tmux_heigh}
 	resize_window ${tmux_width} ${tmux_heigh}
 
 	tmux send-keys -t ${tmux_session} "clear" Enter
@@ -187,6 +201,24 @@ new_session() {
 	PLOTCAKE="${PLOTCAKE}" \
 		tmux send-keys -t ${tmux_session} "${prog_plotcake}" \
 			Enter
+}
+
+new_session_old() {
+	export NCURSES_NO_HARD_TABS=1
+	export PLOTCAKE=${PLOTCAKE}
+	tmux new-session -d -s ${tmux_session} \
+		-x ${tmux_width} -y ${tmux_heigh} ${prog_plotcake}
+}
+
+new_session() {
+	pc_logger "tmux: new session ${tmux_session}, prog: ${prog_plotcake}"
+	# Centos8 tmux 2.7 not support '-e'
+	if [[ ${tmux_major} -gt 2 ]] || \
+	   [[ ${tmux_major} -eq 2 && ${tmux_minor} -gt 7 ]]; then
+		new_session_new
+	else
+		new_session_old
+	fi
 }
 
 list_sessions() {
@@ -205,8 +237,10 @@ send_keys() {
 	pc_logger "tmux[${tmux_session}]: send key '${key}'"
 }
 
+# $1: "colorful"
 capture_pane() {
-	NCURSES_NO_HARD_TABS=1 tmux capture-pane -t ${tmux_session} -p
+	local color=$1
+	NCURSES_NO_HARD_TABS=1 tmux capture-pane -t ${tmux_session} -p ${color:+-e}
 }
 
 check_content() {
@@ -272,11 +306,30 @@ run_examples() {
 		local expect_log=${script%.*}.log
 		local conf=${script%.*}.conf
 		local run_log=${example_dir}/.${example_name}.run.log
+		local with_color=
 
 		if [[ ${filter_examples} ]]; then
 			local filter=$(echo ${example_name} | grep -E "${filter_examples}")
 			if [[ -z "${filter}" ]]; then
-				echo "SKIP: ${example_name}"
+				echo "SKIP: ${example_type}/${example_name}"
+				examples_rslt[${example_type}/${example_name}]="SKIP"
+				continue
+			fi
+		fi
+
+		if [[ ${skip_examples} ]]; then
+			local skip cont=
+			for skip in ${skip_examples[@]}
+			do
+				local match=$(echo ${example_name} | grep -E "${skip}")
+				if [[ ! -z "${match}" ]]; then
+					echo "SKIP: ${example_type}/${example_name}"
+					examples_rslt[${example_type}/${example_name}]="SKIP"
+					cont=YES
+					break
+				fi
+			done
+			if [[ ${cont} ]]; then
 				continue
 			fi
 		fi
@@ -285,8 +338,12 @@ run_examples() {
 			example_type=base
 		fi
 
-		if ! [[ " base line scatter dialog plotting unicode warning " =~ " ${example_type} " ]]; then
+		if ! [[ " base color line scatter dialog plotting unicode warning " =~ " ${example_type} " ]]; then
 			error "Unknown example type '${example_type}'"
+		fi
+
+		if [[ ${example_type} == color ]]; then
+			with_color=colorful
 		fi
 
 		echo "#########################################################"
@@ -346,13 +403,13 @@ run_examples() {
 
 		new_session
 		sleep ${sleep_new}
-		capture_pane | tee --append ${run_log}
+		capture_pane ${with_color} | tee --append ${run_log}
 
 		for key in ${SEND_KEYS[@]}
 		do
 			send_keys ${key}
 			sleep ${sleep_keys}
-			capture_pane | tee --append ${run_log}
+			capture_pane ${with_color} | tee --append ${run_log}
 		done
 
 		for ((i=0;i<${#resize_cols[@]};i++))
@@ -361,7 +418,7 @@ run_examples() {
 			local row=${resize_rows[$i]}
 			resize_window ${col} ${row}
 			sleep ${sleep_resize}
-			capture_pane | tee --append ${run_log}
+			capture_pane ${with_color} | tee --append ${run_log}
 		done
 
 		if [[ ${FIFO_PATH} ]]; then
@@ -372,11 +429,11 @@ run_examples() {
 					local row=$(echo ${cmd} | tr ':' ' ' | awk '{print $3}')
 					resize_window ${col} ${row}
 					sleep ${sleep_resize}
-					capture_pane | tee --append ${run_log}
+					capture_pane ${with_color} | tee --append ${run_log}
 				else
 					eval "${cmd}" | tee ${FIFO_PATH}
 					sleep ${sleep_fifocmd}
-					capture_pane | tee --append ${run_log}
+					capture_pane ${with_color} | tee --append ${run_log}
 				fi
 			done
 			sleep 0.1
